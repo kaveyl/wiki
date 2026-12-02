@@ -3,6 +3,23 @@
 What each release changes for people who run Kaveyl Wiki. The newest release is at the top; notes under
 “Upgrade notes” need attention before updating. Installation and updating: `INSTALLATION.md`.
 
+## 0.2.18 (Beta) – 2026-12-02
+
+**Security update – please update.** Current fixes for a library of the server and for the system libraries in the
+image. Nothing else changes.
+
+### Upgrade notes
+- Replace the image and restart. No database change.
+
+### Security
+- **Live updates could be used to exhaust the server's memory:** the WebSocket library `ws` answered automatic ping
+  messages without limit (GHSA-37g9-w4hg-h9qr, high). Updated to 8.23.1 (with `@fastify/websocket` 11.3.8).
+- **System libraries in the image:** the image is built on a fresh `node:24-bookworm-slim` (Node.js 24.23.0) with the
+  current Debian security updates, among them zlib and PAM.
+- `glob` 14.0.7 (GHSA-qxr8-q827-836c, medium): the server uses it only with its own fixed patterns, so the issue could
+  not be triggered from outside. `cross-spawn` 7.1.2 (GHSA-ghv9-86vm-4v8m): only used while building and only affects
+  Windows.
+
 ## 0.2.17 (Beta) – 2026-11-25
 
 Colour schemes like Kaveyl Notes – five light and five dark – and a tree that follows the tabs.
