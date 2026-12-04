@@ -616,6 +616,7 @@ export default {
   'Ein Repository mit diesem Namen existiert bereits': 'A repository with this name already exists',
   '{host} lehnt den Namen ab (ungültig, vergeben oder reserviert)': '{host} rejects the name (invalid, taken or reserved)',
   'Der {host}-Token hat dafür keine Berechtigung': 'The {host} token has no permission for this',
+  '{host} lässt gerade keine weiteren Anfragen zu – bitte später erneut versuchen': '{host} accepts no further requests right now – please try again later',
   'Repository auf {host} nicht gefunden': 'Repository not found on {host}',
   '{host} antwortet mit {status}': '{host} answers with {status}',
   'Ungültiger Repository-Name': 'Invalid repository name',

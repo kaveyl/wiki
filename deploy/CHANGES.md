@@ -3,6 +3,20 @@
 What each release changes for people who run Kaveyl Wiki. The newest release is at the top; notes under
 “Upgrade notes” need attention before updating. Installation and updating: `INSTALLATION.md`.
 
+## 0.2.20 (Beta) – 2026-12-04
+
+Two fixes for teams and for connecting a Git hoster. Nothing else changes for people using the wiki.
+
+### Upgrade notes
+- Replace the image and restart. No database change.
+
+### Fixed
+- **Saving a page while the wiki commits:** when someone saved a page at the very moment the wiki was committing another
+  person's changes, the save could land in that person's version without naming its author. Such a save is now named in
+  the version that contains it – as its author, with the other person as co-author – or gets a version of its own.
+- **New Git repository on GitHub:** when GitHub's request limit is used up, the wizard says so instead of quietly
+  leaving out the organisations.
+
 ## 0.2.19 (Beta) – 2026-12-04
 
 **Security update – please update.** The image now builds on Debian 13 (trixie), and a library used for page display is

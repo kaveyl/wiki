@@ -55,6 +55,11 @@ interface RepoRuntime {
   pendingMessage?: string;
   /** When the oldest uncommitted app edit of this batch happened (caps the wait while typing). */
   pendingSince?: number;
+  /** App saves between writing the file and joining the batch; a batch commit waits for them (`commitBatch`). */
+  writers: number;
+  drained?: () => void;
+  /** Set while a batch commit runs: saves wait, else their content would land in it under someone else's name. */
+  gate?: Promise<void>;
   watchTimer?: NodeJS.Timeout;
   /** When the first not yet indexed watcher event came: the debounce waits at most a second from there. */
   watchSince?: number;
@@ -341,16 +346,26 @@ export class MountManager {
   /**
    * Called after the app changed files in a mount: updates the index immediately (the
    * watcher event that follows is then a no-op) and schedules a batched commit.
+   * With `write`, the app writes the files here: a batch commit never runs between that write and the file joining
+   * the batch – else the content would go into the commit of whoever saved before, without this author (E2E 04.12.).
    */
-  async touched(mount: Mount, paths: string[], author: Author, message?: string): Promise<IndexChange> {
-    const recent = this.recentWrites.get(mount.id) ?? new Map<string, number>();
-    const now = Date.now();
-    for (const [p, at] of recent) if (now - at > RECENT_WRITE_MS) recent.delete(p);
-    for (const p of paths) recent.set(p, now);
-    this.recentWrites.set(mount.id, recent);
-    // Into the batch before indexing: indexing can take a while (Markdown in the child process), and the watcher event of
-    // this very write must find the file waiting – else it would pass for a change from outside (AD-071, E2E 24.11.).
-    if (mount.options.autoCommit) this.schedule(mount, paths, author, message);
+  async touched(mount: Mount, paths: string[], author: Author, message?: string, write?: () => Promise<void>): Promise<IndexChange> {
+    const enqueue = () => {
+      const recent = this.recentWrites.get(mount.id) ?? new Map<string, number>();
+      const now = Date.now();
+      for (const [p, at] of recent) if (now - at > RECENT_WRITE_MS) recent.delete(p);
+      for (const p of paths) recent.set(p, now);
+      this.recentWrites.set(mount.id, recent);
+      // Into the batch before indexing: indexing can take a while (Markdown in the child process), and the watcher event of
+      // this very write must find the file waiting – else it would pass for a change from outside (AD-071, E2E 24.11.).
+      if (mount.options.autoCommit) this.schedule(mount, paths, author, message);
+    };
+    if (write) {
+      await this.saving(mount, async () => {
+        await write();
+        enqueue();
+      });
+    } else enqueue();
     const change = await this.indexer.update(mount, paths);
     this.events.emit({ type: 'tree', mountId: mount.id, change });
     this.changes?.record(mount.id, change, author);
@@ -385,13 +400,8 @@ export class MountManager {
   /** Commits pending app edits now and (for remote mounts) syncs; the sync's result, undefined when nothing was waiting. */
   async commitNow(mount: Mount): Promise<SyncResult | null | undefined> {
     const repo = this.runtime(repoDir(mount, this.config.dataPath));
-    const commit = this.takeBatch(mount, repo);
-    if (!commit) {
-      // Nothing waiting may still mean a batch the commit timer just took is running: done only once it is in.
-      await this.serial(repo, async () => undefined);
-      return undefined;
-    }
-    await this.serial(repo, commit);
+    // In the queue: a batch the commit timer started before is in once this returns.
+    if (!(await this.serial(repo, () => this.commitBatch(mount, repo)))) return undefined;
     return mount.type === 'remote' ? this.sync(mount) : null;
   }
 
@@ -402,14 +412,45 @@ export class MountManager {
    */
   async commitPendingNow(mount: Mount): Promise<void> {
     const repo = this.runtime(repoDir(mount, this.config.dataPath));
-    const commit = this.takeBatch(mount, repo);
-    // Nothing waiting may still mean a batch the commit timer just took is running: wait for it in the queue,
-    // else the file could go while that commit is still adding it.
-    await this.serial(repo, commit ?? (async () => undefined));
-    if (commit && mount.type === 'remote') this.track(() => this.sync(mount).catch((e: unknown) => this.fail(mount, e)));
+    // In the queue: a batch the commit timer started before must be in, else the file could go while it is still adding it.
+    const committed = await this.serial(repo, () => this.commitBatch(mount, repo));
+    if (committed && mount.type === 'remote') this.track(() => this.sync(mount).catch((e: unknown) => this.fail(mount, e)));
   }
 
-  /** Takes the pending batch of app edits; the returned job commits it (run it inside `serial`). Null when nothing waits. */
+  /** App saves that join a batch (`touched` with `write`); they wait while a batch commit runs. */
+  private async saving(mount: Mount, fn: () => Promise<void>): Promise<void> {
+    const repo = this.runtime(repoDir(mount, this.config.dataPath));
+    while (repo.gate) await repo.gate;
+    repo.writers++;
+    try {
+      await fn();
+    } finally {
+      if (--repo.writers === 0) repo.drained?.();
+    }
+  }
+
+  /**
+   * Commits the pending batch; run it only inside `serial`. The batch is taken here, not when the commit is asked for
+   * (a sync before it in the queue may take a while), and only once no save is between writing and joining the batch;
+   * saves wait until the commit is in. False when nothing was waiting.
+   */
+  private async commitBatch(mount: Mount, repo: RepoRuntime): Promise<boolean> {
+    let open!: () => void;
+    repo.gate = new Promise<void>((resolve) => (open = resolve));
+    try {
+      while (repo.writers > 0) await new Promise<void>((resolve) => (repo.drained = resolve));
+      const commit = this.takeBatch(mount, repo);
+      if (!commit) return false;
+      await commit();
+      return true;
+    } finally {
+      repo.gate = undefined;
+      repo.drained = undefined;
+      open();
+    }
+  }
+
+  /** Takes the pending batch of app edits; the returned job commits it (only through `commitBatch`). Null when nothing waits. */
   private takeBatch(mount: Mount, repo: RepoRuntime): (() => Promise<void>) | null {
     clearTimeout(repo.commitTimer);
     const author = repo.pendingAuthor;
@@ -530,7 +571,7 @@ export class MountManager {
     try {
       // Pending edits block a rebase: then they get the batch commit now instead of after the pause.
       const result = await this.serial(repo, () =>
-        sync({ dir: repo.dir, branch: mount.branch ?? 'main', git: this.gitOptions(mount), commitPending: async () => await this.takeBatch(mount, repo)?.() }),
+        sync({ dir: repo.dir, branch: mount.branch ?? 'main', git: this.gitOptions(mount), commitPending: async () => void (await this.commitBatch(mount, repo)) }),
       );
       const detail = result.status === 'conflict' ? JSON.stringify(result.conflict) : null;
       this.noteSync(mount, result);
@@ -830,7 +871,7 @@ export class MountManager {
   private runtime(dir: string): RepoRuntime {
     let repo = this.repos.get(dir);
     if (!repo) {
-      repo = { dir, queue: Promise.resolve(), pendingPaths: new Set(), pendingBy: new Map(), watchPaths: new Set() };
+      repo = { dir, queue: Promise.resolve(), pendingPaths: new Set(), pendingBy: new Map(), watchPaths: new Set(), writers: 0 };
       this.repos.set(dir, repo);
     }
     return repo;

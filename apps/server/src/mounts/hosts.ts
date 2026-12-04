@@ -96,6 +96,11 @@ async function call(a: HostAccess, path: string, body?: unknown, method = body =
   if (res.status === 401) throw new HostError(403, `${label} lehnt den Token ab (ungültig oder abgelaufen)`);
   if (res.status === 409) throw new HostError(409, 'Ein Repository mit diesem Namen existiert bereits');
   if (res.status === 422 || res.status === 400) throw new HostError(422, `${label} lehnt den Namen ab (ungültig, vergeben oder reserviert)`);
+  // GitHub reports a spent rate limit as 403 too (primary: x-ratelimit-remaining 0, secondary: retry-after): that is no
+  // missing permission (and must not pass for one).
+  if (res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after')))) {
+    throw new HostError(429, `${label} lässt gerade keine weiteren Anfragen zu – bitte später erneut versuchen`);
+  }
   if (res.status === 403) throw new HostError(403, `Der ${label}-Token hat dafür keine Berechtigung`);
   if (res.status === 404) throw new HostError(404, `Repository auf ${label} nicht gefunden`);
   throw new HostError(res.status, `${label} antwortet mit ${res.status}`);
@@ -181,15 +186,18 @@ export async function listRepos(a: HostAccess, query: string): Promise<HostRepo[
 /** The token's own account plus the organisations/groups it may create repositories in. */
 export async function listOwners(a: HostAccess): Promise<HostOwner[]> {
   const user = (await call(a, '/user')) as Record<string, unknown>;
+  // A token without the organisation scope (Gitea read:organization) still may create in its own account – then only
+  // that is listed. Any other error (server, rate limit) still fails. GitLab has no such case: creating a project needs
+  // the scope `api`, which includes `read_api` for the groups – a token that cannot list them cannot create either.
+  const ownOnly = (e: unknown) => {
+    if (e instanceof HostError && e.status === 403) return [];
+    throw e;
+  };
   if (a.kind === 'gitlab') {
     const groups = (await call(a, '/groups?min_access_level=30&per_page=100')) as Record<string, unknown>[];
     return [{ name: String(user.username), kind: 'user' as const }, ...groups.map((g) => ({ name: String(g.full_path), kind: 'org' as const, id: Number(g.id) }))];
   }
-  // A token without the organisation scope (Gitea read:organization) still may create in its own account – only list that.
-  const orgs = (await call(a, a.kind === 'gitea' ? '/user/orgs?limit=50' : '/user/orgs?per_page=100').catch((e: unknown) => {
-    if (e instanceof HostError && e.status === 403) return [];
-    throw e;
-  })) as Record<string, unknown>[];
+  const orgs = (await call(a, a.kind === 'gitea' ? '/user/orgs?limit=50' : '/user/orgs?per_page=100').catch(ownOnly)) as Record<string, unknown>[];
   return [{ name: String(user.login), kind: 'user' as const }, ...orgs.map((o) => ({ name: String(o.username ?? o.login ?? o.name), kind: 'org' as const }))];
 }
 

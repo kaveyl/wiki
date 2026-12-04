@@ -335,6 +335,44 @@ describe('commit message of a batch', () => {
     const own = (await notes.history(mount, b)).versions[0]!;
     expect([own.author, own.coAuthors ?? []]).toEqual(['Tom', []]);
   });
+
+  it('a save under way when the commit starts joins the batch – its content never goes in under someone else alone', async () => {
+    const { mount } = await remoteFixture();
+    config.commitDelaySec = 60;
+    const MARIA = { name: 'Maria', email: 'maria@example.test' };
+    const TOM = { name: 'Tom', email: 'tom@example.test' };
+    await notes.saveRaw(mount, 'home.md', '# Willkommen\n\nMaria.\n', (await notes.read(mount, 'home.md')).hash, MARIA);
+    const dir = repoDir(mount, config.dataPath);
+    const head = (await git(dir, ['rev-parse', 'HEAD'])).trim();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    // Tom's save is between writing and joining the batch when the commit is asked for (E2E team.spec.ts 04.12.).
+    const tom = manager.touched(mount, ['home.md'], TOM, undefined, async () => {
+      await held;
+      writeFileSync(join(dir, 'docs/home.md'), '# Willkommen\n\nMaria. Tom.\n');
+    });
+    const commit = manager.commitNow(mount);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect((await git(dir, ['rev-parse', 'HEAD'])).trim()).toBe(head);
+    release();
+    await tom;
+    await commit;
+    await manager.flush();
+    expect((await git(dir, ['show', 'HEAD:docs/home.md'])).trim()).toBe('# Willkommen\n\nMaria. Tom.');
+    expect((await notes.history(mount, 'home.md')).versions[0]).toMatchObject({ author: 'Tom', coAuthors: ['Maria'] });
+    // A save asked for while the commit runs waits for it and gets a commit of its own.
+    await notes.saveRaw(mount, 'home.md', '# Willkommen\n\nMaria. Tom. Maria.\n', (await notes.read(mount, 'home.md')).hash, MARIA);
+    const again = manager.commitNow(mount);
+    const late = notes.saveRaw(mount, 'home.md', '# Willkommen\n\nMaria. Tom. Maria. Tom.\n', (await notes.read(mount, 'home.md')).hash, TOM);
+    await again;
+    await late;
+    await manager.flush();
+    const versions = (await notes.history(mount, 'home.md')).versions;
+    expect(versions.slice(0, 2).map((v) => [v.author, v.coAuthors ?? []])).toEqual([
+      ['Tom', []],
+      ['Maria', []],
+    ]);
+  });
 });
 
 describe('NoteService with a local mount', () => {

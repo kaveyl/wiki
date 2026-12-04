@@ -108,7 +108,13 @@ describe('GitHub and GitLab APIs (fake servers, never the real ones)', () => {
         // GitHub Enterprise layout (<host>/api/v3) — github.com itself uses api.github.com.
         if (url === '/api/v3/user') return json(200, { login: 'mara' });
         if (url.startsWith('/api/v3/user/orgs'))
-          return req.headers.authorization === 'Bearer ohne-org' ? json(403, { message: 'missing scope' }) : json(200, [{ login: 'firma' }]);
+          return req.headers.authorization === 'Bearer ohne-org'
+            ? json(403, { message: 'missing scope' })
+            : req.headers.authorization === 'Bearer limit'
+              ? res.writeHead(403, { 'Content-Type': 'application/json', 'x-ratelimit-remaining': '0' }).end('{"message":"API rate limit exceeded"}')
+              : req.headers.authorization === 'Bearer zweitlimit'
+                ? res.writeHead(403, { 'Content-Type': 'application/json', 'retry-after': '60' }).end('{"message":"You have exceeded a secondary rate limit"}')
+                : json(200, [{ login: 'firma' }]);
         if (url.startsWith('/api/v3/user/repos') && req.method === 'GET')
           return json(200, [
             { full_name: 'mara/wiki', description: 'Notizen', clone_url: `${base}/mara/wiki.git`, default_branch: 'main', private: true, updated_at: 'x' },
@@ -155,6 +161,12 @@ describe('GitHub and GitLab APIs (fake servers, never the real ones)', () => {
 
   it('owners: a token without the organisation scope still offers its own account', async () => {
     expect(await listOwners({ kind: 'github', base, token: 'ohne-org' })).toEqual([{ name: 'mara', kind: 'user' }]);
+  });
+
+  it('owners: a spent GitHub rate limit (403, primary or secondary) is reported, not taken for a missing scope', async () => {
+    for (const token of ['limit', 'zweitlimit']) {
+      await expect(listOwners({ kind: 'github', base, token })).rejects.toMatchObject({ status: 429, message: expect.stringMatching(/später erneut/) });
+    }
   });
 
   it('GitLab: projects with sub-groups, group owners with id, create, archive, delete, taken name', async () => {

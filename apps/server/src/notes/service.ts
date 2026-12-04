@@ -1093,8 +1093,8 @@ export class NoteService {
 
   private async writeIfChanged(mount: Mount, rel: string, current: string, next: string, author: Author, message?: string) {
     if (next === current) return { hash: sha1(current), changed: false };
-    await atomicWrite(absPath(mount, this.dataPath, rel), next);
-    await this.manager.touched(mount, [rel], author, message);
+    // Written inside `touched`: a batch commit running meanwhile must not take this save under someone else's name.
+    await this.manager.touched(mount, [rel], author, message, () => atomicWrite(absPath(mount, this.dataPath, rel), next));
     // Everyone else with the note open sees it at once (the saving editor recognizes its own hash).
     this.manager.announce(mount, [rel]);
     return { hash: sha1(next), changed: true };

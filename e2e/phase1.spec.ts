@@ -396,7 +396,8 @@ const TOKEN = process.env.GITEA_TOKEN;
 const authEnv = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `Authorization: token ${TOKEN}` });
 const GITEA = process.env.GITEA_API_URL ? new URL(process.env.GITEA_API_URL).origin : null;
 /** Test repository with fictional data; the E2E suite only ever writes to TEST_BRANCH, `main` belongs to the Dev instance. */
-/** Account of the token: GITEA_OWNER, else the first path part of GITEA_API_URL (the account page). */
+/** Owner of the test repository: GITEA_OWNER, else the first path part of GITEA_API_URL (the account page). With the
+ *  dedicated test token (scripts/e2e-voll.sh) the token belongs to another account. */
 const OWNER = process.env.GITEA_OWNER || (process.env.GITEA_API_URL ? new URL(process.env.GITEA_API_URL).pathname.split('/')[1] : '') || '';
 const TEST_REPO = `${OWNER}/kaveyl-wiki-test`;
 const TEST_BRANCH = 'e2e';
@@ -485,7 +486,9 @@ test('creates a new Gitea repository from the wizard (creation intercepted, noth
     await route.fulfill({ json: { fullName: `${OWNER}/neues-wiki`, description: '', cloneUrl: `${GITEA}/${TEST_REPO}.git`, defaultBranch: 'main', private: true, updatedAt: '' } });
   });
   // The wizard offers the token's own account first – with the dedicated test token (scripts/e2e-voll.sh) that is not OWNER.
-  const login = (await (await fetch(`${GITEA}/api/v1/user`, { headers: { Authorization: `token ${TOKEN}` } })).json() as { login: string }).login;
+  const me = await fetch(`${GITEA}/api/v1/user`, { headers: { Authorization: `token ${TOKEN}` } });
+  expect(me.ok).toBe(true);
+  const login = ((await me.json()) as { login: string }).login;
   await page.getByRole('button', { name: 'Quelle einbinden' }).first().click();
   await page.getByRole('button', { name: 'Neues Repository' }).click();
   await expect(page.getByLabel('Besitzer')).toHaveValue(`user:${login}`);

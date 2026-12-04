@@ -82,9 +82,12 @@ describe('Gitea: owners and new repositories (fake Gitea, never the real one)', 
     created.length = 0;
     server = createServer((req, res) => {
       const send = (code: number, body: unknown) => res.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
-      if (req.headers.authorization !== 'token t0k') return send(401, {});
+      const auth = req.headers.authorization;
+      if (auth !== 'token t0k' && auth !== 'token ohne-org' && auth !== 'token kaputt') return send(401, {});
       if (req.method === 'GET' && req.url === '/api/v1/user') return send(200, { login: 'mara' });
-      if (req.method === 'GET' && req.url?.startsWith('/api/v1/user/orgs')) return send(200, [{ username: 'team' }]);
+      // Without read:organization Gitea answers 403 on the organisations; „kaputt“ stands for a server error.
+      if (req.method === 'GET' && req.url?.startsWith('/api/v1/user/orgs'))
+        return auth === 'token ohne-org' ? send(403, { message: 'token does not have at least one of required scope(s): [read:organization]' }) : auth === 'token kaputt' ? send(500, {}) : send(200, [{ username: 'team' }]);
       let raw = '';
       req.on('data', (c: Buffer) => (raw += c.toString()));
       req.on('end', () => {
@@ -106,6 +109,11 @@ describe('Gitea: owners and new repositories (fake Gitea, never the real one)', 
       { name: 'mara', kind: 'user' },
       { name: 'team', kind: 'org' },
     ]);
+  });
+
+  it('a token without read:organization offers its own account; a server error still fails', async () => {
+    expect(await listGiteaOwners(base, 'ohne-org')).toEqual([{ name: 'mara', kind: 'user' }]);
+    await expect(listGiteaOwners(base, 'kaputt')).rejects.toThrow(/500/);
   });
 
   it('creates a private repo with README on main, for the user or an organisation', async () => {
