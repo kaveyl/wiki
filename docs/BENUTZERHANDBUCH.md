@@ -3228,7 +3228,7 @@ Formatierungsleiste lässt sich seitlich wischen.
 **Eine Sprache für alles.** Kaveyl Wiki ist durchgehend in **TypeScript** geschrieben – der Server, die
 Oberfläche im Browser und ein gemeinsamer Kern, den beide nutzen (Markdown lesen und schreiben, Links
 auflösen, Passwortregeln). Der Server läuft auf **Node.js 24**; ausgeliefert wird Kaveyl Wiki als
-**Docker-Image** auf Basis von Debian („bookworm-slim“) mit dem Programm `git`.
+**Docker-Image** auf Basis von Debian („trixie-slim“) mit dem Programm `git`.
 
 **Lizenzen.** Kaveyl Wiki ist freie Software unter der [GNU Affero General Public License v3.0](/LICENSE.txt) –
 kostenlos nutzbar, veränderbar und selbst zu betreiben; der Quellcode liegt auf [GitHub](https://github.com/kaveyl/wiki).
@@ -3321,7 +3321,7 @@ Paketnamen und die Lizenz.
 | Komponente | Wofür | Lizenz |
 |---|---|---|
 | Node.js 24 | führt den Server aus | MIT |
-| Debian „bookworm-slim“ | Grundlage des Docker-Images | verschiedene freie Lizenzen |
+| Debian „trixie-slim“ | Grundlage des Docker-Images | verschiedene freie Lizenzen |
 | Git | Repositories klonen, abgleichen, Commits | GPL-2.0 |
 | tini | sauberer Start und Stopp im Container | MIT |
 | smbclient (Samba) | Backups auf SMB-Freigaben (Windows, NAS) | GPL-3.0 |

@@ -129,7 +129,7 @@ export function notices() {
     'software listed below, each under its own licence. Full source of every package: https://www.npmjs.com/ (name and',
     'version as given).',
     '',
-    'The container image is based on the official Node.js image (Debian bookworm-slim): Node.js is licensed under the MIT',
+    'The container image is based on the official Node.js image (Debian trixie-slim): Node.js is licensed under the MIT',
     'licence and bundles further components (https://github.com/nodejs/node/blob/main/LICENSE); the Debian packages in the',
     'image (among them git) keep their copyright and licence files under /usr/share/doc/<package>/copyright, their sources',
     'are at https://sources.debian.org/.',

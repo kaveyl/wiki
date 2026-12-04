@@ -3,6 +3,27 @@
 What each release changes for people who run Kaveyl Wiki. The newest release is at the top; notes under
 “Upgrade notes” need attention before updating. Installation and updating: `INSTALLATION.md`.
 
+## 0.2.19 (Beta) – 2026-12-04
+
+**Security update – please update.** The image now builds on Debian 13 (trixie), and a library used for page display is
+updated. Apart from one small fix in the new-repository wizard, nothing else changes for people using the wiki.
+
+### Upgrade notes
+- Replace the image and restart. No database change.
+- The image is now based on `node:24-trixie-slim` (Debian 13, Node.js 24.23.0) instead of Debian 12 (bookworm). Data,
+  folders, user and group (1000:1000) stay the same. If you build the image yourself, use the `Dockerfile` of this
+  release.
+
+### Security
+- **System libraries in the image:** Debian 12 has many known vulnerabilities in its system libraries for which it no
+  longer ships fixes. The image now builds on Debian 13 (trixie), which has fixes for most of them.
+- **DOMPurify 3.5.1** (GHSA-qm7q-q8h9-jg8q, GHSA-hrxw-jjj6-2g2j): DOMPurify comes with the libraries for diagrams
+  (Mermaid) and drawings and cleans their HTML in the browser; updated from 3.4.17.
+
+### Fixed
+- The wizard for a new Git repository offered no owner at all when the access token had no permission to list
+  organisations (Gitea scope `read:organization`). It now offers the token's own account.
+
 ## 0.2.18 (Beta) – 2026-12-02
 
 **Security update – please update.** Current fixes for a library of the server and for the system libraries in the

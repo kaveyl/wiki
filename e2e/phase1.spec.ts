@@ -484,15 +484,17 @@ test('creates a new Gitea repository from the wizard (creation intercepted, noth
     // Answer like the server would, pointing at the existing test repo so the wizard can go on.
     await route.fulfill({ json: { fullName: `${OWNER}/neues-wiki`, description: '', cloneUrl: `${GITEA}/${TEST_REPO}.git`, defaultBranch: 'main', private: true, updatedAt: '' } });
   });
+  // The wizard offers the token's own account first – with the dedicated test token (scripts/e2e-voll.sh) that is not OWNER.
+  const login = (await (await fetch(`${GITEA}/api/v1/user`, { headers: { Authorization: `token ${TOKEN}` } })).json() as { login: string }).login;
   await page.getByRole('button', { name: 'Quelle einbinden' }).first().click();
   await page.getByRole('button', { name: 'Neues Repository' }).click();
-  await expect(page.getByLabel('Besitzer')).toHaveValue(`user:${OWNER}`);
+  await expect(page.getByLabel('Besitzer')).toHaveValue(`user:${login}`);
   await page.getByLabel('Repository-Name').fill('neues-wiki');
   await page.getByLabel('Beschreibung (optional)').fill('Testbeschreibung');
   await shot(page, '18-new-repo');
   await page.getByRole('button', { name: 'Anlegen und weiter' }).click();
   await expect(page.getByRole('radio', { name: TEST_BRANCH, exact: true })).toBeVisible({ timeout: 15_000 });
-  expect(sent).toEqual({ owner: { name: OWNER, kind: 'user' }, name: 'neues-wiki', description: 'Testbeschreibung', private: true });
+  expect(sent).toEqual({ owner: { name: login, kind: 'user' }, name: 'neues-wiki', description: 'Testbeschreibung', private: true });
   await page.unroute('**/api/connections/*/repos');
   // Half-way through the wizard: closing asks first – in a Kaveyl Wiki window, not the browser's confirm().
   await page.keyboard.press('Escape');

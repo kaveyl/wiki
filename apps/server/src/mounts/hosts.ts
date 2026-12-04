@@ -185,7 +185,11 @@ export async function listOwners(a: HostAccess): Promise<HostOwner[]> {
     const groups = (await call(a, '/groups?min_access_level=30&per_page=100')) as Record<string, unknown>[];
     return [{ name: String(user.username), kind: 'user' as const }, ...groups.map((g) => ({ name: String(g.full_path), kind: 'org' as const, id: Number(g.id) }))];
   }
-  const orgs = (await call(a, a.kind === 'gitea' ? '/user/orgs?limit=50' : '/user/orgs?per_page=100')) as Record<string, unknown>[];
+  // A token without the organisation scope (Gitea read:organization) still may create in its own account – only list that.
+  const orgs = (await call(a, a.kind === 'gitea' ? '/user/orgs?limit=50' : '/user/orgs?per_page=100').catch((e: unknown) => {
+    if (e instanceof HostError && e.status === 403) return [];
+    throw e;
+  })) as Record<string, unknown>[];
   return [{ name: String(user.login), kind: 'user' as const }, ...orgs.map((o) => ({ name: String(o.username ?? o.login ?? o.name), kind: 'org' as const }))];
 }
 

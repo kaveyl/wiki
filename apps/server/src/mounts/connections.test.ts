@@ -107,7 +107,8 @@ describe('GitHub and GitLab APIs (fake servers, never the real ones)', () => {
         const url = req.url!;
         // GitHub Enterprise layout (<host>/api/v3) — github.com itself uses api.github.com.
         if (url === '/api/v3/user') return json(200, { login: 'mara' });
-        if (url.startsWith('/api/v3/user/orgs')) return json(200, [{ login: 'firma' }]);
+        if (url.startsWith('/api/v3/user/orgs'))
+          return req.headers.authorization === 'Bearer ohne-org' ? json(403, { message: 'missing scope' }) : json(200, [{ login: 'firma' }]);
         if (url.startsWith('/api/v3/user/repos') && req.method === 'GET')
           return json(200, [
             { full_name: 'mara/wiki', description: 'Notizen', clone_url: `${base}/mara/wiki.git`, default_branch: 'main', private: true, updated_at: 'x' },
@@ -150,6 +151,10 @@ describe('GitHub and GitLab APIs (fake servers, never the real ones)', () => {
       'PATCH /api/v3/repos/mara/wiki {"archived":true} [Bearer ghp_x]',
       'DELETE /api/v3/repos/mara/wiki [Bearer ghp_x]',
     ]);
+  });
+
+  it('owners: a token without the organisation scope still offers its own account', async () => {
+    expect(await listOwners({ kind: 'github', base, token: 'ohne-org' })).toEqual([{ name: 'mara', kind: 'user' }]);
   });
 
   it('GitLab: projects with sub-groups, group owners with id, create, archive, delete, taken name', async () => {
