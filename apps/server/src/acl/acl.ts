@@ -4,6 +4,7 @@
 import { ulid } from 'ulid';
 import type { DB } from '../db/db.js';
 import { now } from '../db/db.js';
+import { RulePlaces } from './places.js';
 
 export const LEVELS = ['none', 'read', 'write', 'admin'] as const;
 export type Level = (typeof LEVELS)[number];
@@ -61,6 +62,8 @@ const under = (path: string, folder: string) => folder === '' || path === folder
 
 export class Acl {
   private rulesCache = new Map<string, Rule[]>();
+  /** The rules where they hold right now – also while something moves. Decisions go by these, never by `rules()`. */
+  readonly places = new RulePlaces<Rule>((id) => this.rules(id), (id) => this.invalidate(id));
   private groupsCache = new Map<string, Set<string>>();
 
   constructor(
@@ -257,7 +260,7 @@ export class Acl {
 
   private ruleLevel(who: Principal, mountId: string, path: string, isDir: boolean): Level {
     const fallback = (): Level => (who.isGuest ? 'none' : this.defaultLevel());
-    const rules = this.rules(mountId);
+    const rules = this.places.of(mountId);
     if (!rules.length) return fallback();
     const applies = this.appliesTo(who);
     // Specificity: note rule (exact path) > folder rules by depth > source rule.
@@ -284,7 +287,7 @@ export class Acl {
    */
   explainTop(who: Principal, mountId: string): { own: Level | null; inherited: Level; via: 'group' | 'all' | 'default' | null; viaId?: string; groupLock?: boolean } {
     const applies = this.appliesTo(who);
-    const top = this.rules(mountId).filter((r) => !r.orphan && applies(r) && (r.target === 'mount' || (r.target === 'folder' && r.path === '')));
+    const top = this.places.of(mountId).filter((r) => !r.orphan && applies(r) && (r.target === 'mount' || (r.target === 'folder' && r.path === '')));
     const cap = (l: Level): Level => (who.isGuest && l === 'admin' ? 'write' : l);
     const own = top.find((r) => r.subject === 'user')?.level ?? null;
     const groups = top.filter((r) => r.subject === 'group');
@@ -300,7 +303,7 @@ export class Acl {
 
   /** Whether any rule of this source (for anyone) sits below a folder – e.g. a closed note inside an open folder. */
   hasRulesBelow(mountId: string, folder: string): boolean {
-    return this.rules(mountId).some((r) => r.target !== 'mount' && r.path !== folder && under(r.path, folder));
+    return this.places.of(mountId).some((r) => r.target !== 'mount' && r.path !== folder && under(r.path, folder));
   }
 
   /**
@@ -309,7 +312,7 @@ export class Acl {
    */
   opensBelow(who: Principal, mountId: string, folder: string): boolean {
     const applies = this.appliesTo(who);
-    return this.rules(mountId).some(
+    return this.places.of(mountId).some(
       (r) => !r.orphan && r.target !== 'mount' && r.path !== folder && under(r.path, folder) && applies(r) && this.level(who, mountId, r.path, r.target === 'folder') !== 'none',
     );
   }

@@ -160,18 +160,27 @@ export function createMaintenance(d: MaintenanceDeps) {
       const report = await runFsck();
       // Only what is new since the last night is reported, with source and note – a finding that stays is
       // not repeated every night; one that is fixed and comes back counts as new again.
+      // Orphaned attachments are housekeeping, not a problem: they stand in the report only (owner 06.12.).
       const now = report.mounts.flatMap((m) =>
-        m.issues.map((i) => ({ key: `${m.mountId}|${i.kind}|${i.path}|${i.detail}`, line: `${m.name}${i.path ? ` / ${i.path}` : ''}: ${i.detail}` })),
+        m.issues
+          .filter((i) => i.kind !== 'orphaned-attachment')
+          .map((i) => ({ mountId: m.mountId, ...i, key: [m.mountId, i.kind, i.path, i.ref ?? ''].join('|'), line: `${m.name}${i.path ? ` / ${i.path}` : ''}: ${i.detail}` })),
       );
-      const seen = new Set<string>((() => {
+      const stored = (name: string): string[] | null => {
         try {
-          return JSON.parse(settings.get('fsck_notified') ?? '[]') as string[];
+          const v = JSON.parse(settings.get(name) ?? 'null') as unknown;
+          return Array.isArray(v) ? (v as string[]) : null;
         } catch {
-          return [];
+          return null;
         }
-      })());
-      const fresh = now.filter((x) => !seen.has(x.key));
-      settings.set('fsck_notified', JSON.stringify(now.map((x) => x.key)));
+      };
+      // Up to 0.2.20 findings were remembered with their wording (`fsck_notified`). The first night after the update only
+      // notes what is there: whatever an update words or finds differently is no news (owner 25.11.).
+      const firstAfterUpdate = !stored('fsck_seen') && !!stored('fsck_notified');
+      const known = new Set(stored('fsck_seen') ?? []);
+      const fresh = firstAfterUpdate ? [] : now.filter((x) => !known.has(x.key));
+      settings.set('fsck_seen', JSON.stringify([...new Set(now.map((x) => x.key))]));
+      settings.delete('fsck_notified');
       if (fresh.length) {
         const shown = fresh.slice(0, 10).map((x) => `  – ${x.line}`);
         if (fresh.length > shown.length) shown.push(`  – … und ${fresh.length - shown.length} weitere`);

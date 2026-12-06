@@ -247,10 +247,11 @@ function edgeSpaces(group: PMNode[]): { lead: string; inner: PMNode[]; trail: st
   }
   while (inner.at(-1)?.type === 'text') {
     const last = inner.at(-1)!;
-    const m = /\s+$/.exec(last.text ?? '');
-    if (!m) break;
-    trail = m[0] + trail;
-    last.text = last.text!.slice(0, -m[0].length);
+    const text = last.text ?? '';
+    const kept = text.trimEnd(); // not /\s+$/: quadratic on a long run of blanks inside the text
+    if (kept === text) break;
+    trail = text.slice(kept.length) + trail;
+    last.text = kept;
     if (last.text) break;
     inner.pop();
   }
@@ -323,7 +324,7 @@ function trimEdges(children: PhrasingContent[]): PhrasingContent[] {
     const node = nodes[end ? nodes.length - 1 : 0];
     if (!node) return;
     if (node.type === 'text') {
-      node.value = end ? node.value.replace(/[ \t]+$/, '') : node.value.replace(/^[ \t]+/, '');
+      node.value = end ? trimBlanksEnd(node.value) : node.value.replace(/^[ \t]+/, '');
       if (!node.value) {
         nodes.splice(end ? nodes.length - 1 : 0, 1);
         edge(nodes, end);
@@ -335,6 +336,13 @@ function trimEdges(children: PhrasingContent[]): PhrasingContent[] {
   edge(children, true);
   edge(children, false);
   return children;
+}
+
+/** Not `/[ \t]+$/`: on a long run of blanks inside the text that takes quadratic time. */
+function trimBlanksEnd(s: string): string {
+  let end = s.length;
+  while (end > 0 && (s[end - 1] === ' ' || s[end - 1] === '\t')) end--;
+  return s.slice(0, end);
 }
 
 function escapeHtml(s: string): string {

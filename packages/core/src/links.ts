@@ -124,6 +124,24 @@ export function htmlImageSources(html: string): { raw: string; index: number }[]
   return out;
 }
 
+/**
+ * Files other HTML tags than `<img>` point to (`<a href="x.pdf">`, `<video src>`, `<embed>`, `<object data>`), with their
+ * offset. Only files: such an address without an extension or to a `.md` page is left alone.
+ */
+export function htmlFileReferences(html: string): { raw: string; index: number }[] {
+  const out: { raw: string; index: number }[] = [];
+  for (const tag of html.matchAll(/<(?!img\b)[a-z][^<>]*>/gi)) {
+    for (const m of tag[0].matchAll(/\s(?:href|src|data|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi)) {
+      const quoted = m[1] !== undefined || m[2] !== undefined;
+      const value = m[1] ?? m[2] ?? m[3] ?? '';
+      const path = value.split(/[?#]/)[0]!;
+      if (!/\.[a-z0-9]+$/i.test(path) || /\.md$/i.test(path)) continue;
+      out.push({ raw: value, index: tag.index! + m.index! + m[0].length - value.length - (quoted ? 1 : 0) });
+    }
+  }
+  return out;
+}
+
 /** A link destination without its `<…>` brackets. */
 export const unwrapDestination = (raw: string) => (raw.startsWith('<') && raw.endsWith('>') ? raw.slice(1, -1) : raw);
 

@@ -346,26 +346,55 @@ export class MountManager {
   /**
    * Called after the app changed files in a mount: updates the index immediately (the
    * watcher event that follows is then a no-op) and schedules a batched commit.
-   * With `write`, the app writes the files here: a batch commit never runs between that write and the file joining
+   * The app writes the files in `write`: a batch commit never runs between that write and the file joining
    * the batch – else the content would go into the commit of whoever saved before, without this author (E2E 04.12.).
+   * `partial`: what a `write` that failed half-way did write still joins under this author (`paths` filled as it goes, or
+   * paths nobody else has); without it nothing joins.
    */
-  async touched(mount: Mount, paths: string[], author: Author, message?: string, write?: () => Promise<void>): Promise<IndexChange> {
-    const enqueue = () => {
-      const recent = this.recentWrites.get(mount.id) ?? new Map<string, number>();
-      const now = Date.now();
-      for (const [p, at] of recent) if (now - at > RECENT_WRITE_MS) recent.delete(p);
-      for (const p of paths) recent.set(p, now);
-      this.recentWrites.set(mount.id, recent);
-      // Into the batch before indexing: indexing can take a while (Markdown in the child process), and the watcher event of
-      // this very write must find the file waiting – else it would pass for a change from outside (AD-071, E2E 24.11.).
-      if (mount.options.autoCommit) this.schedule(mount, paths, author, message);
-    };
-    if (write) {
-      await this.saving(mount, async () => {
+  async touched(mount: Mount, paths: string[], author: Author, message: string | undefined, write: () => Promise<unknown>, opts: { partial?: boolean } = {}): Promise<IndexChange> {
+    await this.inBatch(mount, author, async (join) => {
+      try {
         await write();
-        enqueue();
-      });
-    } else enqueue();
+      } catch (e) {
+        if (opts.partial) join(paths, message);
+        throw e;
+      }
+      join(paths, message);
+    });
+    return this.reindex(mount, paths, author);
+  }
+
+  /**
+   * Writes files and puts them into the commit batch in one go: `work` writes, then calls `join` with what it wrote. A
+   * batch commit never runs in between – it would take the files under someone else's name. `work` must not wait for
+   * the repository's queue (`serial`: commits, sync) or call `inBatch`/`touched(…, write)` itself – the commit waits
+   * for `work`. Indexing comes afterwards (`reindex`).
+   */
+  async inBatch<T>(mount: Mount, author: Author, work: (join: (paths: string[], message?: string) => void) => Promise<T>): Promise<T> {
+    const repo = this.runtime(repoDir(mount, this.config.dataPath));
+    while (repo.gate) await repo.gate;
+    repo.writers++;
+    try {
+      return await work((paths, message) => this.enqueue(mount, paths, author, message));
+    } finally {
+      if (--repo.writers === 0) repo.drained?.();
+    }
+  }
+
+  private enqueue(mount: Mount, paths: string[], author: Author, message?: string) {
+    if (!paths.length) return;
+    const recent = this.recentWrites.get(mount.id) ?? new Map<string, number>();
+    const now = Date.now();
+    for (const [p, at] of recent) if (now - at > RECENT_WRITE_MS) recent.delete(p);
+    for (const p of paths) recent.set(p, now);
+    this.recentWrites.set(mount.id, recent);
+    // Into the batch before indexing: indexing can take a while (Markdown in the child process), and the watcher event of
+    // this very write must find the file waiting – else it would pass for a change from outside (AD-071, E2E 24.11.).
+    if (mount.options.autoCommit) this.schedule(mount, paths, author, message);
+  }
+
+  /** Index, tree and change feed after app writes that already joined the batch (`inBatch`). */
+  async reindex(mount: Mount, paths: string[], author: Author): Promise<IndexChange> {
     const change = await this.indexer.update(mount, paths);
     this.events.emit({ type: 'tree', mountId: mount.id, change });
     this.changes?.record(mount.id, change, author);
@@ -413,33 +442,40 @@ export class MountManager {
   async commitPendingNow(mount: Mount): Promise<void> {
     const repo = this.runtime(repoDir(mount, this.config.dataPath));
     // In the queue: a batch the commit timer started before must be in, else the file could go while it is still adding it.
-    const committed = await this.serial(repo, () => this.commitBatch(mount, repo));
+    // Waits for saves under way, but only shortly for a long import: this runs on every look at the trash.
+    const committed = await this.serial(repo, () => this.commitBatch(mount, repo, Math.min(this.busyWaitMs, 1000)));
     if (committed && mount.type === 'remote') this.track(() => this.sync(mount).catch((e: unknown) => this.fail(mount, e)));
   }
 
-  /** App saves that join a batch (`touched` with `write`); they wait while a batch commit runs. */
-  private async saving(mount: Mount, fn: () => Promise<void>): Promise<void> {
-    const repo = this.runtime(repoDir(mount, this.config.dataPath));
-    while (repo.gate) await repo.gate;
-    repo.writers++;
-    try {
-      await fn();
-    } finally {
-      if (--repo.writers === 0) repo.drained?.();
-    }
+  /** How long a batch commit waits for writes under way (tests shorten it). */
+  busyWaitMs = 5000;
+
+  /** Waits for the writes under way (`inBatch`), but not for ever: one may hang (a network folder) or be a long import. */
+  private async writersDone(repo: RepoRuntime, ms: number): Promise<boolean> {
+    if (repo.writers === 0) return true;
+    let timer: NodeJS.Timeout | undefined;
+    const drained = new Promise<void>((resolve) => (repo.drained = resolve));
+    await Promise.race([drained, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
+    clearTimeout(timer);
+    return repo.writers === 0;
   }
 
   /**
    * Commits the pending batch; run it only inside `serial`. The batch is taken here, not when the commit is asked for
    * (a sync before it in the queue may take a while), and only once no save is between writing and joining the batch;
-   * saves wait until the commit is in. False when nothing was waiting.
+   * saves wait until the commit is in. A write that takes too long is not waited for: then only the batch's own files are
+   * committed, not whatever else has changed – its files follow under its own author. False when nothing was waiting.
    */
-  private async commitBatch(mount: Mount, repo: RepoRuntime): Promise<boolean> {
+  private async commitBatch(mount: Mount, repo: RepoRuntime, waitMs = this.busyWaitMs): Promise<boolean> {
+    // With the gate still open: a long write must not keep everyone else from saving meanwhile.
+    await this.writersDone(repo, waitMs);
     let open!: () => void;
     repo.gate = new Promise<void>((resolve) => (open = resolve));
     try {
-      while (repo.writers > 0) await new Promise<void>((resolve) => (repo.drained = resolve));
-      const commit = this.takeBatch(mount, repo);
+      // Saves that started just before it closed.
+      const done = await this.writersDone(repo, Math.min(waitMs, 500));
+      if (!done) this.log.warn({ mount: mount.id, writers: repo.writers }, 'commit without waiting any longer for writes under way');
+      const commit = this.takeBatch(mount, repo, !done);
       if (!commit) return false;
       await commit();
       return true;
@@ -451,7 +487,7 @@ export class MountManager {
   }
 
   /** Takes the pending batch of app edits; the returned job commits it (only through `commitBatch`). Null when nothing waits. */
-  private takeBatch(mount: Mount, repo: RepoRuntime): (() => Promise<void>) | null {
+  private takeBatch(mount: Mount, repo: RepoRuntime, ownFilesOnly = false): (() => Promise<void>) | null {
     clearTimeout(repo.commitTimer);
     const author = repo.pendingAuthor;
     const paths = [...repo.pendingPaths];
@@ -500,9 +536,9 @@ export class MountManager {
       for (const g of mine) if (g !== rest) await commitPending(target, generic(g.files, author), author, g.files, g.co);
       const message = others.length || mine.length > 1 ? generic(rest ? rest.files : paths, author) : (special ?? generic(paths, author));
       // In a folder with versions only the person's own files: what another program changed meanwhile becomes a
-      // version of its own (flushWatch), not one under this name.
+      // version of its own (flushWatch), not one under this name. The same while someone is still writing.
       const prefix = (f: string) => (mount.subpath ? `${mount.subpath}/${f}` : f);
-      const only = (await this.keepsVersions(mount, repo)) ? (rest?.files ?? paths.map(prefix)) : undefined;
+      const only = ownFilesOnly || (await this.keepsVersions(mount, repo)) ? (rest?.files ?? paths.map(prefix)) : undefined;
       const sha = await commitPending(target, message, author, only, rest?.co ?? []);
       // Remote mounts report the push instead; here only local folders with auto-commit.
       if (sha && mount.type === 'local') {

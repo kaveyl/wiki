@@ -52,10 +52,11 @@ export function registerAttachmentRoutes(server: FastifyInstance, ctx: AppContex
       // the check no longer reports it (a report from before the update could still list it).
       if (!self && largeNoteNear(manager.list(), mount, indexer, config.dataPath)) return { ok: true, kept: true };
     }
-    await rm(abs);
-    // An assets/ folder left empty goes too (Git keeps no empty folders anyway).
-    await rmdir(dirname(abs)).catch(() => undefined);
-    await manager.touched(mount, [rel], author(req), `Anhang entfernt: ${rel}`);
+    await manager.touched(mount, [rel], author(req), `Anhang entfernt: ${rel}`, async () => {
+      await rm(abs);
+      // An assets/ folder left empty goes too (Git keeps no empty folders anyway).
+      await rmdir(dirname(abs)).catch(() => undefined);
+    });
     audit(req, 'attachment-removed', `Anhang entfernt: ${rel}`, { mount: mountRef(mount) });
     return { ok: true };
   });

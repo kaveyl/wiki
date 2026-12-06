@@ -98,10 +98,13 @@ export async function storeAttachment(
   if (data.length === 0) throw new AttachmentError('Die Datei ist leer');
   if (data.length > maxBytes) throw new AttachmentError(`Die Datei ist größer als ${Math.round(maxBytes / 1024 / 1024)} MB (Einstellungen → Anhänge)`);
   // Encrypted note (or folder): the browser encrypts attachments before the upload – never store a plain file there.
-  const encrypted = isEncryptedNote(await readFile(absPath(mount, dataPath, note), 'utf8')) || (await inEncryptedFolder(mount, dataPath, note));
-  if (encrypted && !data.subarray(0, AGE_HEADER.length).equals(AGE_HEADER)) {
-    throw new ForbiddenError('Verschlüsselte Seite: Anhänge werden nur verschlüsselt gespeichert – Seite entsperren und die Datei erneut hinzufügen');
-  }
+  const assertSealed = async () => {
+    const encrypted = isEncryptedNote(await readFile(absPath(mount, dataPath, note), 'utf8')) || (await inEncryptedFolder(mount, dataPath, note));
+    if (encrypted && !data.subarray(0, AGE_HEADER.length).equals(AGE_HEADER)) {
+      throw new ForbiddenError('Verschlüsselte Seite: Anhänge werden nur verschlüsselt gespeichert – Seite entsperren und die Datei erneut hinzufügen');
+    }
+  };
+  await assertSealed();
 
   const name = attachmentName(originalName);
   const ext = extensionOf(name);
@@ -120,12 +123,14 @@ export async function storeAttachment(
     const candidate = i === 1 ? name : `${stem}-${i}${suffix}`;
     const rel = `${dir}/${candidate}`;
     try {
-      await writeFile(absPath(mount, dataPath, rel), data, { flag: 'wx' });
+      await manager.touched(mount, [rel], author, `Anhang ${candidate} hinzugefügt`, async () => {
+        await assertSealed(); // again after the wait for a running commit
+        await writeFile(absPath(mount, dataPath, rel), data, { flag: 'wx' });
+      });
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
       throw e;
     }
-    await manager.touched(mount, [rel], author, `Anhang ${candidate} hinzugefügt`);
     return { path: rel, href: attachmentHref(candidate), name: candidate, size: data.length, image: ext in INLINE_TYPES && ext !== 'pdf' };
   }
   throw new AttachmentError('Zu viele Dateien mit diesem Namen');
@@ -178,10 +183,11 @@ export async function replaceAttachment(
   if (data.length > maxBytes) throw new AttachmentError(`Die Datei ist größer als ${Math.round(maxBytes / 1024 / 1024)} MB (Einstellungen → Anhänge)`);
   // Same temp-name pattern as notes: the watcher ignores it.
   const tmp = posix.join(posix.dirname(abs.split('\\').join('/')), `.kaveyl-wiki-tmp-${randomBytes(6).toString('hex')}`);
-  await writeFile(tmp, data);
-  await rename(tmp, abs);
   const name = posix.basename(clean);
-  await manager.touched(mount, [clean], author, `Anhang ${name} aktualisiert`);
+  await manager.touched(mount, [clean], author, `Anhang ${name} aktualisiert`, async () => {
+    await writeFile(tmp, data);
+    await rename(tmp, abs);
+  });
   return { path: clean, href: attachmentHref(name), name, size: data.length, image: ext in INLINE_TYPES && ext !== 'pdf' };
 }
 

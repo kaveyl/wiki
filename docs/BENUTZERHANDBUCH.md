@@ -570,7 +570,9 @@ optional mit Benutzername). Mehrere Verbindungen – auch mehrere Gitea-Instanze
   Unterordner, klappt es nur ihn selbst auf oder zu) und, wo du schreiben darfst, **+** für eine
   neue Seite oder einen neuen Ordner. **Alt+Klick** auf den
   Pfeil eines Ordners klappt ihn ebenfalls mit allem darunter auf oder zu. Auf Touch-Geräten
-  (ohne Maus) stehen die Symbole an der Quelle immer und am gerade gewählten Ordner.
+  (ohne Maus) stehen die Symbole an der Quelle immer und am gerade gewählten Ordner. Ein Ordner, in dem außer seiner
+  eigenen Seite nichts liegt, hat nichts aufzuklappen: Er steht ohne Pfeil und nicht fett im Baum, bis die erste Seite
+  darin liegt.
 - **Zeichen am rechten Rand** einer Zeile bleiben immer an derselben Stelle: ✦ (eigene
   [KI-Freigabe](#ki-freigaben), nur für Admins sichtbar), das Schloss (verschlüsselter Ordner) und
   an einer Quelle der Sync-Spinner bzw. das Warndreieck bei Sync-Fehler oder Konflikt (Tooltip mit
@@ -1823,14 +1825,16 @@ verwaiste Index-Einträge, hängende Rebases, **verwaiste Anhänge** (von keiner
 Seiten, die **unverschlüsselt in einem verschlüsselten Ordner** liegen. Die verschlüsselten Anhänge
 (`.age`) einer verschlüsselten Seite gelten als verlinkt. Die Prüfung **ändert nichts**. **Jetzt prüfen** startet sie; zusätzlich läuft sie jede Nacht um 3 Uhr.
 Pro Quelle eine zugeklappte Zeile mit der Anzahl je Art („2 Gebrochene Links“) – ein Klick zeigt die
-Einträge, ein Klick auf einen Eintrag öffnet die Seite. Es gibt nur den **letzten** Bericht; das
-Protokoll vermerkt jede Prüfung.
+Einträge (höchstens 200 je Art, gezählt werden alle), ein Klick auf einen Eintrag öffnet die Seite. Es gibt nur den
+**letzten** Bericht; das Protokoll vermerkt jede Prüfung.
 
 **Verwaiste Anhänge löschen:** Im aufgeklappten Bericht einer Quelle löscht der Papierkorb an einem verwaisten Anhang
 diesen einen, **Alle verwaisten Anhänge löschen** alle der Quelle – jeweils nach einer Rückfrage. Kurz vor dem Löschen
 prüft Kaveyl Wiki noch einmal, ob inzwischen eine Seite darauf verlinkt; dann bleibt die Datei. Liegt die Quelle in Git,
 bleibt die Datei im Verlauf erhalten; in einem Ordner ohne Git ist sie endgültig weg (die Rückfrage sagt, welcher Fall
-vorliegt). Ein Link aus einer anderen Quelle, die denselben Ordner zeigt, zählt mit. Hat eine Quelle eine Seite über 2 MB,
+vorliegt). Ein Link aus einer anderen Quelle, die denselben Ordner zeigt, zählt mit, ebenso eine Datei, die eine Seite nur
+als HTML einbindet (etwa `<a href="assets/plan.pdf">` oder `<video src="…">`). Verwaiste Anhänge stehen nur hier im
+Bericht, der Nachtlauf schickt dafür keine Nachricht. Hat eine Quelle eine Seite über 2 MB,
 meldet die Prüfung dort keine verwaisten Anhänge (solche Seiten haben keine Links im Index) und nennt die Seite im Bericht.
 
 ![Prüfung](handbuch/24-fsck.webp)
@@ -2307,7 +2311,7 @@ gilt genau deine Auswahl.
 | Ereignis | Wann Kaveyl Wiki meldet |
 |---|---|
 | Sync-Probleme | eine Quelle kann nicht synchronisieren (höchstens alle 6 Stunden je Quelle), ein Konflikt wartet auf Auflösung – und „wieder synchron“, sobald es nach einem gemeldeten Fehler wieder geht |
-| Nachtlauf | Prüfung, Aufräumen oder Sicherung um 3 Uhr ist fehlgeschlagen, die Prüfung hat **etwas Neues** gefunden (z. B. einen Link ins Leere – mit Quelle und Seite, höchstens zehn aufgezählt; was schon gemeldet ist und bleibt, kommt nicht jede Nacht wieder, was behoben war und zurückkommt, gilt als neu) oder der Speicherplatz für `/data` oder `/config` wird knapp (unter 1 GB oder 5 %) – **eine** Nachricht pro Nacht, nur wenn etwas ist |
+| Nachtlauf | Prüfung, Aufräumen oder Sicherung um 3 Uhr ist fehlgeschlagen, die Prüfung hat **etwas Neues** gefunden (z. B. einen Link ins Leere – mit Quelle und Seite, höchstens zehn aufgezählt; was schon gemeldet ist und bleibt, kommt nicht jede Nacht wieder, was behoben war und zurückkommt, gilt als neu; verwaiste Anhänge stehen nur im Bericht) oder der Speicherplatz für `/data` oder `/config` wird knapp (unter 1 GB oder 5 %) – **eine** Nachricht pro Nacht, nur wenn etwas ist |
 | Backup | eine geplante oder von Hand gestartete [Sicherung](#zeitpläne) ist ganz oder teilweise fehlgeschlagen – mit Quelle und Grund. Schlägt derselbe Zeitplan weiter fehl, kommt höchstens **eine Nachricht am Tag**; klappt er danach wieder, einmal „wieder in Ordnung“ |
 | Sicherheit | 10 fehlgeschlagene Anmeldungen in 15 Minuten (höchstens stündlich), ein neuer Administrator, ein neuer API-Token |
 

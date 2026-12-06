@@ -70,7 +70,6 @@ export async function saveAsTemplate(manager: MountManager, dataPath: string, mo
   const name = `${fileNameFor(title)}.md`;
   const abs = templatePath(mount, dataPath, name);
   await mkdir(join(abs, '..'), { recursive: true });
-  await writeFile(abs, setFrontmatterKeys(raw, { id: undefined }));
-  await manager.touched(mount, [`${TEMPLATE_DIR}/${name}`], author, `Vorlage ${name} gespeichert`);
+  await manager.touched(mount, [`${TEMPLATE_DIR}/${name}`], author, `Vorlage ${name} gespeichert`, () => writeFile(abs, setFrontmatterKeys(raw, { id: undefined })));
   return { name, title };
 }

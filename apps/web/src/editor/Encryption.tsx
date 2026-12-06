@@ -191,7 +191,7 @@ function fileLinks(raw: string, notePath: string): { start: number; end: number;
     if (!target || target.path.endsWith('.md') || !target.path.split('/').includes('assets')) return;
     out.push({ start, end, wrapped: written.startsWith('<'), path: target.path });
   };
-  // extractLinks covers Markdown links/images and `<img src>` alike.
+  // extractLinks covers Markdown links/images, `<img src>` and files in other HTML tags alike.
   for (const l of extractLinks(raw)) add(l.start, l.end, l.raw, l.href);
   return out.sort((a, b) => b.start - a.start);
 }

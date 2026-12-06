@@ -714,7 +714,6 @@ export default {
   '– {where}: Im Index, aber nicht mehr auf der Platte': '– {where}: In the index, but no longer on disk',
   '– {where}: Seite liegt unverschlüsselt in einem verschlüsselten Ordner – öffnen und „Verschlüsseln“ wählen':
     '– {where}: Page is unencrypted in an encrypted folder – open it and choose “Encrypt”',
-  '– {where}: Anhang wird von keiner Seite mehr verlinkt': '– {where}: Attachment is no longer linked from any page',
   '– {where}: Seite ist größer als 2 MB und hat keine Links im Index – verwaiste Anhänge werden für diese Quelle nicht gemeldet':
     '– {where}: Page is larger than 2 MB and has no links in the index – orphaned attachments are not reported for this source',
   '– {where}: Bild auf „{target}“ führt ins Leere': '– {where}: Image “{target}” leads nowhere',

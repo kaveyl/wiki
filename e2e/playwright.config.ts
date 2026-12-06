@@ -49,6 +49,8 @@ export default defineConfig({
     url: `http://127.0.0.1:${PORT}/health`,
     reuseExistingServer: false,
     stdout: 'ignore',
+    // Ends like the container does: killed outright (Playwright's default) it left temporary copies of backups in /tmp.
+    gracefulShutdown: { signal: 'SIGTERM', timeout: 15_000 },
     env: {
       PORT: String(PORT),
       HOST: '127.0.0.1',

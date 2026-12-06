@@ -1906,10 +1906,11 @@ describe('attachments', () => {
     writeFileSync(join(root, 'projekte', 'wiki', 'docs', 'assets', 'genutzt.png'), 'x');
     writeFileSync(join(root, 'projekte', 'wiki', 'docs', 'assets', 'breit.png'), 'x');
     writeFileSync(join(root, 'projekte', 'wiki', 'docs', 'assets', 'fehlt-nicht.svg'), 'x');
+    writeFileSync(join(root, 'projekte', 'wiki', 'docs', 'assets', 'html.pdf'), 'x');
     // A resized image is saved as <img width>: it counts as used, too (inside code it does not).
     writeFileSync(
       join(root, 'projekte', 'wiki', 'docs', 'home.md'),
-      '# Home\n\n![](assets/genutzt.png)\n\n<img src="assets/breit.png" width="300">\n\n`<img src="assets/fehlt-nicht.svg">`\n',
+      '# Home\n\n![](assets/genutzt.png)\n\n<img src="assets/breit.png" width="300">\n\n`<img src="assets/fehlt-nicht.svg">`\n\n<p><a href="assets/html.pdf">PDF</a></p>\n',
     );
     // The external edit reaches the link index through the watcher.
     const orphans = async () => {
@@ -1918,6 +1919,9 @@ describe('attachments', () => {
       return issues.filter((i) => i.kind === 'orphaned-attachment').map((i) => i.path);
     };
     await expect.poll(orphans, { timeout: 5000 }).toEqual(['docs/assets/fehlt-nicht.svg', 'docs/assets/verwaist.pdf']);
+    // Deleting from the check keeps a file only an HTML tag points to (owner 06.12.).
+    const del = await app.server.inject({ method: 'DELETE', url: `/api/attachments/${id}/docs/assets/html.pdf?unlessLinkedBy=`, ...json({}) });
+    expect(del.json()).toEqual({ ok: true, kept: true });
   });
 
   it('an attachment linked from another source showing the same folder, or only from a note too large for the index, is not orphaned (diff check 0.2.15)', async () => {

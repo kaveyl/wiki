@@ -19,7 +19,7 @@ export function registerTrashRoutes(server: FastifyInstance, ctx: AppContext) {
   /** The trash entries the user may see, each with only the notes they may read. */
   const visibleTrash = async (req: FastifyRequest, mount: Mount) => {
     // In a Git source the trash is the history: a deletion still waiting for its commit is committed first, so it shows at once.
-    if ((await notes.trashMode(mount)) === 'git') await manager.commitNow(mount);
+    if ((await notes.trashMode(mount)) === 'git') await manager.commitPendingNow(mount);
     return (await notes.trash(mount, trashHideBefore(mount.id)))
       .map((t) => ({ ...t, files: t.files.filter((f) => canRead(req, mount.id, f)) }))
       .filter((t) => t.files.length > 0);

@@ -143,6 +143,14 @@ describe('loadMarkdown/saveMarkdown', () => {
     expect(blockToMarkdown(p([{ type: 'text', text: 'x' }, { type: 'text', text: 'code ', marks: [{ type: 'code' }] }]))).toBe('x`code `');
   });
 
+  it('a long run of blanks inside a paragraph or a bold text does not slow down saving (CodeQL 0.2.21)', () => {
+    const text = `a${'\t'.repeat(200_000)}b`;
+    const t = performance.now();
+    expect(blockToMarkdown({ type: 'paragraph', content: [{ type: 'text', text }] })).toBe(text);
+    expect(blockToMarkdown({ type: 'paragraph', content: [{ type: 'text', text, marks: [{ type: 'bold' }] }] })).toBe(`**${text}**`);
+    expect(performance.now() - t).toBeLessThan(2000);
+  });
+
   it('puts spaces at the edges of bold/italic/strike outside the mark instead of writing entities (owner find 25.10.)', () => {
     const p = (content: PMNode[]): PMNode => ({ type: 'paragraph', content });
     expect(blockToMarkdown(p([{ type: 'text', text: 'E-Mail- ', marks: [{ type: 'bold' }] }, { type: 'text', text: 'Bundled' }]))).toBe('**E-Mail-** Bundled');

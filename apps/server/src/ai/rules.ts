@@ -7,6 +7,7 @@
 import { ulid } from 'ulid';
 import { now, type DB } from '../db/db.js';
 import type { Target } from '../acl/acl.js';
+import { RulePlaces } from '../acl/places.js';
 
 export const AI_LEVELS = ['none', 'read', 'suggest'] as const;
 export type AiLevel = (typeof AI_LEVELS)[number];
@@ -45,6 +46,8 @@ const under = (path: string, root: string) => root === '' || path === root || pa
 
 export class AiRules {
   private cache = new Map<string, AiRule[]>();
+  /** The rules where they hold right now – also while something moves. Decisions go by these, never by `rules()`. */
+  readonly places = new RulePlaces<AiRule>((id) => this.rules(id), (id) => this.invalidate(id));
 
   constructor(private readonly db: DB) {}
 
@@ -169,7 +172,7 @@ export class AiRules {
   }
 
   private matching(mountId: string, path: string, isDir: boolean): AiRule[] {
-    return this.rules(mountId).filter((r) => {
+    return this.places.of(mountId).filter((r) => {
       if (r.orphan) return false;
       if (r.target === 'mount') return true;
       if (r.target === 'note') return !isDir && r.path === path;
@@ -189,14 +192,14 @@ export class AiRules {
 
   /** Whether anything below `folder` is released at all (to skip whole sources quickly). */
   anyReleased(mountId: string): boolean {
-    return this.rules(mountId).some((r) => !r.orphan && r.level !== 'none');
+    return this.places.of(mountId).some((r) => !r.orphan && r.level !== 'none');
   }
 
   /** Something in the source is released for this kind of provider (AD-079: only private AI sees „private only“). */
   anyReleasedFor(mountId: string, privateAi: boolean, folder?: string): boolean {
     const fits = (g: AiGrant) => g.level !== 'none' && (g.cloud || privateAi);
-    if (folder === undefined) return this.rules(mountId).some((r) => !r.orphan && fits(r));
+    if (folder === undefined) return this.places.of(mountId).some((r) => !r.orphan && fits(r));
     // Inside a folder: the folder itself, or a rule further down.
-    return fits(this.grant(mountId, folder, true)) || this.rules(mountId).some((r) => !r.orphan && r.target !== 'mount' && fits(r) && under(r.path, folder));
+    return fits(this.grant(mountId, folder, true)) || this.places.of(mountId).some((r) => !r.orphan && r.target !== 'mount' && fits(r) && under(r.path, folder));
   }
 }

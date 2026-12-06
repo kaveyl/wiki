@@ -8,7 +8,7 @@ import { ForbiddenError, NotFoundError } from '../notes/service.js';
 import { atLeast, type Acl, type Level, type Principal } from './acl.js';
 
 export interface AccessDeps {
-  acl: Pick<Acl, 'level' | 'hasRulesBelow' | 'opensBelow' | 'rules'>;
+  acl: Pick<Acl, 'level' | 'hasRulesBelow' | 'opensBelow' | 'places'>;
   manager: Pick<MountManager, 'get'>;
   indexer: Pick<Indexer, 'all'>;
 }
@@ -47,7 +47,7 @@ export function createAccess({ acl, manager, indexer }: AccessDeps) {
     const p = principal(req);
     const inside = [
       ...indexer.all(mount.id).filter((e) => e.path.startsWith(dir + '/')).map((e) => ({ path: e.path, isDir: e.kind === 'dir' })),
-      ...acl.rules(mount.id).filter((r) => r.target !== 'mount' && r.path.startsWith(dir + '/')).map((r) => ({ path: r.path, isDir: r.target === 'folder' })),
+      ...acl.places.of(mount.id).filter((r) => r.target !== 'mount' && r.path.startsWith(dir + '/')).map((r) => ({ path: r.path, isDir: r.target === 'folder' })),
     ];
     if (inside.some((e) => !atLeast(acl.level(p, mount.id, e.path, e.isDir), need)))
       throw new ForbiddenError('Der Ordner enthält Seiten, auf die du keine Schreibrechte hast');

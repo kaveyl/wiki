@@ -1,6 +1,6 @@
 #!/bin/sh
-# E2E komplett (docs/WARTUNG.md §5, Schritt 5) für Läufe ohne eigenes Secret – die Strecke „Fertig machen bis Dev“ des
-# Security-Dashboards (dort AD-031; Owner-Entscheidung 2026-12-03: eigener Test-Token statt Agent-Token).
+# E2E komplett (docs/WARTUNG.md §5, Schritt 5) für Läufe ohne eigenes Secret: ein eigener, eng begrenzter Test-Token statt
+# eines persönlichen oder Agent-Tokens.
 #
 #   scripts/e2e-voll.sh
 #
@@ -54,7 +54,7 @@ echo "e2e-voll: Test-Token von ${pruefung#ok } (nur Test-Repo)"
 LAUFDIR="/run/user/$(id -u)"
 [ -d "$LAUFDIR" ] || fehlt "$LAUFDIR fehlt (keine Sitzung des Benutzers) – loginctl enable-linger $(id -un)"
 exec 9>"$LAUFDIR/kaveyl-heavy.lock"
-flock -n 9 || { echo "Ein anderer schwerer Lauf hält kaveyl-heavy.lock – warte …"; flock 9; }
+flock -n 9 || { echo "Ein anderer schwerer Lauf hält kaveyl-heavy.lock – warte …"; flock -w 3600 9 || fehlt "Heavy-Lock nach 1 h nicht frei – Halter: lslocks | grep kaveyl-heavy"; }
 
 # Die Suite läuft gegen den gebauten Stand (e2e/playwright.config.ts): ist etwas, das in Server- oder Web-Build eingeht,
 # neuer als dieser Build, prüfte sie einen anderen Stand (code-003). Tests selbst zählen nicht; unter dem Lock, damit kein
@@ -65,18 +65,19 @@ veraltet() { # <Build-Datei> <Quellen …>
   find "$@" -type f ! -name '*.test.ts' ! -name '*.test.tsx' -newer "$ziel" -print 2>/dev/null | head -n 1
 }
 neuer=$(veraltet apps/server/dist/server.mjs apps/server/src apps/server/package.json packages/core/src package-lock.json)
-[ -n "$neuer" ] || neuer=$(veraltet apps/web/dist/index.html apps/web/src apps/web/index.html apps/web/vite.config.ts apps/web/package.json \
+[ -n "$neuer" ] || neuer=$(veraltet apps/web/dist/index.html apps/web/src apps/web/public examples/incident-agent apps/web/index.html apps/web/vite.config.ts apps/web/package.json \
   packages/core/src package-lock.json docs/BENUTZERHANDBUCH.md docs/API.md docs/handbuch docs/i18n)
 [ -z "$neuer" ] || fehlt "Build ist älter als $neuer – erst npm run build"
 
-scripts/smb-test.sh up
-trap 'scripts/smb-test.sh down >/dev/null 2>&1 || true' EXIT
+# Das Lock hält nur dieses Skript (9>&-): ein übrig gebliebener Kindprozess sperrte sonst alle weiteren Läufe.
+scripts/smb-test.sh up 9>&-
+trap 'scripts/smb-test.sh down >/dev/null 2>&1 9>&- || true' EXIT
 
 ERGEBNIS="$PWD/.local/e2e-voll.json"   # absolut: Playwright legt relative Pfade neben die Konfiguration
 mkdir -p .local && : > "$ERGEBNIS"
 export GITEA_TOKEN GITEA_API_URL GITEA_OWNER
 rc=0
-PLAYWRIGHT_JSON_OUTPUT_NAME="$ERGEBNIS" npx playwright test -c e2e/playwright.config.ts --reporter=line,json || rc=$?
+PLAYWRIGHT_JSON_OUTPUT_NAME="$ERGEBNIS" npx playwright test -c e2e/playwright.config.ts --reporter=line,json 9>&- || rc=$?
 unset GITEA_TOKEN
 
 node -e '

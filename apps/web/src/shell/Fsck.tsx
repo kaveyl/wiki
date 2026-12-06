@@ -33,6 +33,19 @@ const COUNT: Record<FsckIssue['kind'], (n: number) => string> = {
   error: (n) => (n === 1 ? t('1 Fehler') : t('{n} Fehler', { n })),
 };
 
+/** Rows listed per kind and source; the counts and „Alle … löschen“ cover all. */
+const SHOWN = 200;
+
+/** The first rows of each kind: hundreds of orphaned attachments must not hide the broken links after them. */
+function shownIssues(issues: FsckIssue[]): FsckIssue[] {
+  const n = new Map<FsckIssue['kind'], number>();
+  return issues.filter((i) => {
+    const c = (n.get(i.kind) ?? 0) + 1;
+    n.set(i.kind, c);
+    return c <= SHOWN;
+  });
+}
+
 /** „2 Gebrochene Links · 1 Doppelte ID“ */
 function summary(issues: FsckIssue[]): string {
   const counts = new Map<FsckIssue['kind'], number>();
@@ -115,6 +128,7 @@ export function FsckPanel({ onOpenNote }: { onOpenNote: () => void }) {
         <div className="divide-y divide-line rounded-lg border border-line">
           {report.data.mounts.map((m) => {
             const isOpen = open.has(m.mountId);
+            const shown = isOpen ? shownIssues(m.issues) : [];
             return (
               <section key={m.mountId} aria-label={t('Prüfbericht {name}', { name: m.name })}>
                 <button
@@ -143,7 +157,7 @@ export function FsckPanel({ onOpenNote }: { onOpenNote: () => void }) {
                 )}
                 {isOpen && (
                   <ul className="divide-y divide-line border-t border-line bg-subtle/40">
-                    {m.issues.map((i, n) => (
+                    {shown.map((i, n) => (
                       <li key={n} className="py-1.5 pl-8 pr-3">
                         <span className="mr-2 rounded bg-muted px-1.5 py-0.5 text-[0.6875rem] text-fg-muted">{LABELS[i.kind]}</span>
                         {i.path && /\.md$/i.test(i.path) && i.kind !== 'orphaned-index' ? (
@@ -173,6 +187,9 @@ export function FsckPanel({ onOpenNote }: { onOpenNote: () => void }) {
                         <span className="block text-xs text-fg-muted">{i.detail}</span>
                       </li>
                     ))}
+                    {m.issues.length > shown.length && (
+                      <li className="py-1.5 pl-8 pr-3 text-xs text-fg-muted">{t('… und {n} weitere (je Art stehen hier höchstens {max})', { n: m.issues.length - shown.length, max: SHOWN })}</li>
+                    )}
                   </ul>
                 )}
               </section>

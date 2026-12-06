@@ -36,7 +36,7 @@ export interface OpsDeps {
   author(req: FastifyRequest): Author;
   audit(req: FastifyRequest, action: string, message: string, mount: Mount): void;
   /** Folder rules (ACL, AI release) follow a moved folder. */
-  rulesMoved(mountId: string, from: string, to: string, toMountId?: string): void;
+  rulesMoving(mountId: string, from: string, to: string): () => void;
   /** Rules of a move to another source: `before` the first copy, `placed` once indexed, `done` after success (sec2-012…015). */
   rulesAcross(mountId: string, from: string): { before(toMountId: string, to: string): void; placed(): void; done(): void; failed(): Promise<void> };
   /** Stores a file in `assets/` next to a note (same rules as an upload in the app: size setting, blocked types, encryption). */
@@ -323,8 +323,10 @@ export function createOps(d: OpsDeps) {
         return { sourceId: target.id, ...moved };
       }
       d.access(req, mount.id, parentOf(to), 'write', true);
-      const path = await d.notes.move(mount, from, to, d.author(req), (ref) => d.canRead(req, mount.id, ref));
-      d.rulesMoved(mount.id, cleanRelPath(from), path);
+      let moved: (() => void) | undefined;
+      const path = await d.notes
+        .move(mount, from, to, d.author(req), (ref) => d.canRead(req, mount.id, ref), (f, t) => (moved = d.rulesMoving(mount.id, f, t)))
+        .finally(() => moved?.());
       done(req, via, 'moved', `Verschoben: ${from} → ${path}`, mount);
       return { sourceId: mount.id, path, warnings: [] as string[] };
     },

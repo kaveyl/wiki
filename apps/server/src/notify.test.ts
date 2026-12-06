@@ -11,6 +11,7 @@ import { FakeSmtp } from './mail/fake-smtp.js';
 import { Mailer } from './mail/mailer.js';
 import { defaultRules, emptyRules, Notifier } from './notify/notifier.js';
 import { SecretStore } from './secrets.js';
+import { Settings } from './settings.js';
 import { openDb, type DB } from './db/db.js';
 import { lowDisk } from './cleanup.js';
 import type { ActivityInput } from './activity.js';
@@ -382,5 +383,29 @@ describe('Benachrichtigungen in der App', () => {
     expect((await app.server.inject({ method: 'DELETE', url: `/api/notes/${id}/plan.md`, payload: '{}', headers: { cookie, 'content-type': 'application/json' } })).statusCode).toBe(200);
     await app.nightly();
     expect(push.messages).toHaveLength(2);
+  });
+
+  it('nightly: reworded texts and orphaned attachments are no news; the first night after the update only notes what is there (owner 25.11.)', async () => {
+    const wiki = join(root, 'projekte', 'wiki');
+    mkdirSync(join(wiki, 'assets'), { recursive: true });
+    for (let i = 0; i < 250; i++) writeFileSync(join(wiki, 'assets', `b${i}.png`), 'x');
+    writeFileSync(join(wiki, 'start.md'), '# Start\n\n[Alt](alt.md)\n\n<a href="weg.pdf">x</a>\n');
+    const { id } = (await req('POST', '/api/mounts', { type: 'local', source: wiki, name: 'Wiki' })).json() as { id: string };
+    await req('PUT', '/api/admin/notify', { pushover: { token: TOKEN, userKey: USER }, rules: { nightly: { pushover: true } } });
+    // As 0.2.20 left it, with a wording the program no longer uses.
+    new Settings(app.db).set('fsck_notified', JSON.stringify([`${id}|broken-link|start.md|Verweis nach „alt.md“ geht nirgendwohin`]));
+    await app.nightly();
+    expect(push.messages).toHaveLength(0);
+    expect(JSON.parse(new Settings(app.db).get('fsck_seen')!)).toEqual([`${id}|broken-link|start.md|alt.md`, `${id}|broken-link|start.md|weg.pdf`]);
+    expect(new Settings(app.db).get('fsck_notified')).toBeNull();
+    // The report still lists every orphan, not only the first 200.
+    const report = (await req('POST', '/api/admin/fsck', {})).json() as { mounts: { issues: { kind: string }[] }[] };
+    expect(report.mounts[0]!.issues.filter((i) => i.kind === 'orphaned-attachment')).toHaveLength(250);
+    // Something really new is reported.
+    await req('POST', `/api/notes/${id}`, { parent: '', title: 'zwei', body: '[Neu](neu.md)' });
+    await app.nightly();
+    expect(push.messages).toHaveLength(1);
+    expect(push.messages[0]!.message).toContain('eine neue Auffälligkeit');
+    expect(push.messages[0]!.message).toContain('Wiki / zwei.md: Link auf „neu.md“ führt ins Leere');
   });
 });

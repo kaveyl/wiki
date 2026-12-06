@@ -26,6 +26,12 @@ export interface FsckIssue {
   kind: IssueKind;
   path: string;
   detail: string;
+  /**
+   * What tells two findings of one kind at one path apart (link target, id, …), part of `detail` too. The nightly run
+   * recognises a known finding by kind, path and this – never by the wording of `detail`: 0.2.16 reworded it, and every
+   * old finding was reported as new (owner 25.11.).
+   */
+  ref?: string;
 }
 
 export interface FsckMountReport {
@@ -39,7 +45,11 @@ export interface FsckReport {
   mounts: FsckMountReport[];
 }
 
-const MAX_ISSUES_PER_KIND = 200;
+/**
+ * Only against an endless report. It was 200: deleting the 200 listed orphans moved the next 200 up, as new findings.
+ * The app shows 200 rows per kind and counts all.
+ */
+const MAX_ISSUES_PER_KIND = 20_000;
 
 /**
  * Files linked from notes of any source, as paths on disk: two sources can show the same folder (a source for a
@@ -92,8 +102,12 @@ export async function fsck(mounts: Mount[], indexer: Indexer, dataPath: string):
   const referenced = linkedOnDisk(mounts.filter((m) => rootOk(m, dataPath)), indexer, dataPath);
   for (const mount of mounts.filter((m) => !m.paused)) {
     const issues: FsckIssue[] = [];
+    const count = new Map<IssueKind, number>();
     const add = (i: FsckIssue) => {
-      if (issues.filter((x) => x.kind === i.kind).length < MAX_ISSUES_PER_KIND) issues.push(i);
+      const n = count.get(i.kind) ?? 0;
+      if (n >= MAX_ISSUES_PER_KIND) return;
+      count.set(i.kind, n + 1);
+      issues.push(i);
     };
     try {
       const root = contentRoot(mount, dataPath);
@@ -141,7 +155,7 @@ export async function fsck(mounts: Mount[], indexer: Indexer, dataPath: string):
       for (const l of indexer.allLinks(mount.id)) {
         let ok = false;
         for (const c of linkCandidates(l.target, l.kind, mount.options.folderNote)) if (onDisk.has(c) || (await exists(c))) ok = true;
-        if (!ok) add({ kind: 'broken-link', path: l.src, detail: `${l.kind === 'image' ? 'Bild' : 'Link'} auf „${l.target}“ führt ins Leere` });
+        if (!ok) add({ kind: 'broken-link', path: l.src, detail: `${l.kind === 'image' ? 'Bild' : 'Link'} auf „${l.target}“ führt ins Leere`, ref: l.target });
       }
 
       const dir = repoDir(mount, dataPath);
@@ -152,15 +166,16 @@ export async function fsck(mounts: Mount[], indexer: Indexer, dataPath: string):
           ['rebase-apply', 'Rebase/am'],
           ['MERGE_HEAD', 'Merge'],
         ] as const) {
-          if (await lstat(join(gitDir, marker)).catch(() => null)) add({ kind: 'git-in-progress', path: '', detail: `${label} hängt im Repository (${dir})` });
+          if (await lstat(join(gitDir, marker)).catch(() => null)) add({ kind: 'git-in-progress', path: '', detail: `${label} hängt im Repository (${dir})`, ref: label });
         }
         const refs = (await git(dir, ['for-each-ref', '--format=%(refname)', 'refs/kaveyl-wiki/conflicts/']).catch(() => '')).split('\n').filter(Boolean);
         if (refs.length && mount.syncStatus !== 'conflict') {
-          add({ kind: 'conflict-ref', path: '', detail: `${refs.length} Konflikt-Sicherung(en) ohne offenen Konflikt: ${refs.join(', ')}` });
+          add({ kind: 'conflict-ref', path: '', detail: `${refs.length} Konflikt-Sicherung(en) ohne offenen Konflikt: ${refs.join(', ')}`, ref: refs.join(', ') });
         }
       }
     } catch (e) {
-      add({ kind: 'error', path: '', detail: e instanceof Error ? e.message : String(e) });
+      const message = e instanceof Error ? e.message : String(e);
+      add({ kind: 'error', path: '', detail: message, ref: message });
     }
     report.mounts.push({ mountId: mount.id, name: mount.name, issues });
   }
@@ -169,7 +184,7 @@ export async function fsck(mounts: Mount[], indexer: Indexer, dataPath: string):
     for (const o of owners) {
       const entry = report.mounts.find((m) => m.mountId === o.mount);
       const others = owners.filter((x) => x !== o).map((x) => `${report.mounts.find((m) => m.mountId === x.mount)?.name ?? x.mount}: ${x.path}`);
-      entry?.issues.push({ kind: 'duplicate-id', path: o.path, detail: `id ${id} auch in ${others.join(', ')}` });
+      entry?.issues.push({ kind: 'duplicate-id', path: o.path, detail: `id ${id} auch in ${others.join(', ')}`, ref: id });
     }
   }
   return report;

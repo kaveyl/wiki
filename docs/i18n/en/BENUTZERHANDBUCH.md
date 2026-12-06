@@ -564,7 +564,8 @@ Public repositories and local folders do not need a connection.
   subfolders, it only expands or collapses the folder itself) and, where you may write, **+** for a
   new page or a new folder. **Alt+click** on the
   arrow of a folder also expands or collapses it with everything below. On touch devices
-  (without a mouse) the symbols are always shown on the source and on the currently selected folder.
+  (without a mouse) the symbols are always shown on the source and on the currently selected folder. A folder with
+  nothing in it but its own page has nothing to expand: it has no arrow and is not bold until its first page is in it.
 - **Markers at the right edge** of a row always stay in the same place: ✦ (its own
   [AI access rule](#ki-freigaben), visible to admins only), the lock (encrypted folder) and,
   on a source, the sync spinner or the warning triangle for a sync error or conflict (tooltip with
@@ -1797,14 +1798,15 @@ orphaned index entries, stuck rebases, **orphaned attachments** (no longer linke
 pages that are **unencrypted in an encrypted folder**. The encrypted attachments
 (`.age`) of an encrypted page count as linked. The check **changes nothing**. **Check now** starts it; it also runs every night at 3 am.
 Per source there is a collapsed row with the number per kind (“2 broken links”) – a click shows the
-entries, a click on an entry opens the page. Only the **latest** report is kept; the
-log records every check.
+entries (at most 200 of each kind, all are counted), a click on an entry opens the page. Only the **latest** report is
+kept; the log records every check.
 
 **Deleting orphaned attachments:** in a source’s expanded report, the bin at an orphaned attachment deletes that one,
 **Delete all orphaned attachments** all of the source – each after a question. Right before deleting, Kaveyl Wiki checks
 again whether a page links to it by now; then the file stays. In a Git source the file stays in the history; in a folder
 without Git it is gone for good (the question says which case applies). A link from another source showing the same
-folder counts too. If a source has a page over 2 MB, the check reports no orphaned attachments there (such pages have no
+folder counts too, and so does a file a page only embeds as HTML (such as `<a href="assets/plan.pdf">` or
+`<video src="…">`). Orphaned attachments are only listed here in the report, the nightly run sends no message about them. If a source has a page over 2 MB, the check reports no orphaned attachments there (such pages have no
 links in the index) and names the page in the report.
 
 ![Check](handbuch/24-fsck.webp)
@@ -2276,7 +2278,7 @@ exactly your selection applies.
 | Event | When Kaveyl Wiki reports |
 |---|---|
 | Sync problems | a source cannot sync (at most every 6 hours per source), a conflict is waiting to be resolved – and “back in sync” as soon as it works again after a reported error |
-| Nightly run | the check, clean-up or backup at 3 a.m. has failed, the check has found **something new** (e.g. a link to nowhere – with source and page, at most ten listed; what has already been reported and stays does not come back every night, what was fixed and comes back counts as new) or storage space for `/data` or `/config` is running low (below 1 GB or 5 %) – **one** message per night, only if there is something |
+| Nightly run | the check, clean-up or backup at 3 a.m. has failed, the check has found **something new** (e.g. a link to nowhere – with source and page, at most ten listed; what has already been reported and stays does not come back every night, what was fixed and comes back counts as new; orphaned attachments are only in the report) or storage space for `/data` or `/config` is running low (below 1 GB or 5 %) – **one** message per night, only if there is something |
 | Backup | a scheduled or manually started [backup](#zeitpläne) has failed completely or partly – with source and reason. If the same schedule keeps failing, at most **one message a day** arrives; if it works again afterwards, once “working again” |
 | Security | 10 failed sign-ins in 15 minutes (at most hourly), a new administrator, a new API token |
 

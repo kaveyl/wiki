@@ -110,31 +110,40 @@ export function createMemory(d: MemoryDeps) {
 
     /** Saves instructions and/or memory (body; the managed header is kept). */
     async save(mount: Mount, input: { instructions?: string; memory?: string }, author: Author): Promise<string[]> {
-      const changed = await ensure(mount);
-      for (const [rel, text] of [
-        [INSTRUCTIONS, input.instructions],
-        [MEMORY, input.memory],
-      ] as const) {
-        if (typeof text !== 'string') continue;
-        const next = TEMPLATES[rel]! + (text.trim() ? `${text.trim()}\n` : '');
-        if ((await read(mount, rel)) === next) continue;
-        await writeFile(file(mount, rel), next);
-        changed.push(rel);
-      }
-      if (changed.length) await d.manager.touched(mount, [...new Set(changed)], author);
+      const changed = await d.manager.inBatch(mount, author, async (join) => {
+        const changed = await ensure(mount);
+        for (const [rel, text] of [
+          [INSTRUCTIONS, input.instructions],
+          [MEMORY, input.memory],
+        ] as const) {
+          if (typeof text !== 'string') continue;
+          const next = TEMPLATES[rel]! + (text.trim() ? `${text.trim()}\n` : '');
+          if ((await read(mount, rel)) === next) continue;
+          await writeFile(file(mount, rel), next);
+          changed.push(rel);
+        }
+        if (changed.length) join([...new Set(changed)]);
+        return changed;
+      });
+      if (changed.length) await d.manager.reindex(mount, [...new Set(changed)], author);
       return changed;
     },
 
     /** Appends a confirmed entry to the memory (creating the folder on first use). */
     async remember(mount: Mount, text: string, author: Author): Promise<string> {
-      const written = await ensure(mount);
-      const current = (await read(mount, MEMORY)) ?? TEMPLATES[MEMORY]!;
-      // The day where the server is (TZ), not in UTC: shortly after midnight it would still say yesterday.
-      const at = new Date();
-      const day = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`;
-      const entry = `- ${day}: ${text.replace(/\s*\n\s*/g, ' ').trim()}\n`;
-      await writeFile(file(mount, MEMORY), current.endsWith('\n') ? current + entry : `${current}\n${entry}`);
-      await d.manager.touched(mount, [...new Set([...written, MEMORY])], author);
+      const paths = await d.manager.inBatch(mount, author, async (join) => {
+        const written = await ensure(mount);
+        const current = (await read(mount, MEMORY)) ?? TEMPLATES[MEMORY]!;
+        // The day where the server is (TZ), not in UTC: shortly after midnight it would still say yesterday.
+        const at = new Date();
+        const day = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`;
+        const entry = `- ${day}: ${text.replace(/\s*\n\s*/g, ' ').trim()}\n`;
+        await writeFile(file(mount, MEMORY), current.endsWith('\n') ? current + entry : `${current}\n${entry}`);
+        const paths = [...new Set([...written, MEMORY])];
+        join(paths);
+        return paths;
+      });
+      await d.manager.reindex(mount, paths, author);
       return MEMORY;
     },
   };

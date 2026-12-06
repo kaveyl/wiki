@@ -156,6 +156,8 @@ export function safeName(name: string): string {
   );
 }
 
+/** An opened archive (from a NAS: a temporary copy) nobody used for this long is closed again. */
+const IDLE_ARCHIVE_MS = 10 * 60_000;
 const DB_FOLDER = 'kaveyl-wiki-datenbank';
 const DB_LABEL = 'Kaveyl-Wiki-Datenbank';
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -641,7 +643,8 @@ export class BackupService {
     try {
       const archive = await Archive.open(f.file, this.d.targets.secret(r.password_id));
       this.open.set(id, { archive, tmpDir: f.file.includes('kaveyl-wiki-restore-') ? posix.dirname(f.file) : null, used: Date.now() });
-      void this.evict();
+      // What cannot be removed goes with the nightly clean-up of /tmp.
+      void this.evict().catch(() => undefined);
       return archive;
     } catch (e) {
       await f.cleanup();
@@ -649,11 +652,20 @@ export class BackupService {
     }
   }
 
-  /** Keeps at most 3 archives open, none unused for 10 minutes. */
+  private evictTimer?: NodeJS.Timeout;
+  /** Archives a restore is reading from right now: never closed under it. */
+  private restoring = new Map<string, number>();
+
+  /**
+   * Keeps at most 3 archives open, none unused for 10 minutes. Comes back by itself while one is open: the copy of a NAS
+   * backup must not stay in /tmp until someone opens the next one (or the nightly run).
+   */
   private async evict() {
-    const list = [...this.open].sort((a, b) => b[1].used - a[1].used);
+    clearTimeout(this.evictTimer);
+    if (this.open.size) this.evictTimer = setTimeout(() => void this.evict().catch(() => undefined), IDLE_ARCHIVE_MS + 1000).unref();
+    const list = [...this.open].filter(([id]) => !this.restoring.has(id)).sort((a, b) => b[1].used - a[1].used);
     for (const [id] of list.slice(3)) await this.closeArchive(id);
-    for (const [id, o] of list) if (Date.now() - o.used > 10 * 60_000) await this.closeArchive(id);
+    for (const [id, o] of list) if (Date.now() - o.used > IDLE_ARCHIVE_MS) await this.closeArchive(id);
   }
 
   private async closeArchive(id: string) {
@@ -665,6 +677,7 @@ export class BackupService {
   }
 
   async closeAll() {
+    clearTimeout(this.evictTimer);
     for (const id of [...this.open.keys()]) await this.closeArchive(id);
   }
 
@@ -689,11 +702,20 @@ export class BackupService {
    * „Name (Sicherung 03.10.2026)“ (a whole source: folder „Sicherung 03.10.2026“ at the top).
    * A single note brings along attachments it links to that are missing in the source.
    */
-  async restore(
-    id: string,
-    req: { path: string; mode: 'overwrite' | 'copy'; to?: { mountId: string; path: string } },
-    author: Author,
-  ): Promise<{ paths: string[]; skipped: string[]; root: string; mountId: string; warnings: string[]; history?: boolean }> {
+  async restore(id: string, req: RestoreRequest, author: Author): Promise<RestoreResult> {
+    this.restoring.set(id, (this.restoring.get(id) ?? 0) + 1);
+    try {
+      return await this.restoreFrom(id, req, author);
+    } finally {
+      const left = this.restoring.get(id)! - 1;
+      if (left) this.restoring.set(id, left);
+      else this.restoring.delete(id);
+      const o = this.open.get(id);
+      if (o) o.used = Date.now();
+    }
+  }
+
+  private async restoreFrom(id: string, req: RestoreRequest, author: Author): Promise<RestoreResult> {
     const f = this.file(id);
     if (!f.mountId) throw new BackupError('Datenbank-Sicherungen lassen sich nur herunterladen – zurückspielen in der Ersteinrichtung eines neuen Servers (siehe Handbuch)');
     const src = this.d.mount(f.mountId) ?? null;
@@ -780,6 +802,21 @@ export class BackupService {
     done(res.written.length, root);
     return { paths: res.written, skipped: res.skipped, root: req.mode === 'copy' ? root : path, mountId: mount.id, warnings: [], ...(whole && { history }) };
   }
+}
+
+interface RestoreRequest {
+  path: string;
+  mode: 'overwrite' | 'copy';
+  to?: { mountId: string; path: string };
+}
+
+interface RestoreResult {
+  paths: string[];
+  skipped: string[];
+  root: string;
+  mountId: string;
+  warnings: string[];
+  history?: boolean;
 }
 
 interface RunRow {

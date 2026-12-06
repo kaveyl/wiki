@@ -83,6 +83,22 @@ describe('links', () => {
     ]);
   });
 
+  it('counts files in other HTML tags as links – not pages, web addresses or HTML inside code (owner 06.12.)', () => {
+    const raw =
+      'Text <a class="x" href="assets/a.pdf">PDF</a>, <video controls src=\'assets/b%20c.mp4\' poster="assets/b.jpg"></video>\n\n' +
+      '<p><a href="assets/R &amp; D.pdf#page=2">x</a>\n<object data=assets/d.pdf></object></p>\n\n' +
+      '<a href="seite.md">x</a> <a href="/docs">x</a> <a href="#oben">x</a> <a href="https://example.org/x.pdf">x</a> <a data-href="nein.pdf">x</a>\n\n' +
+      '`<a href="assets/code.pdf">`\n\n<img src="assets/e.png" width="3">\n';
+    expect(extractLinks(raw).map((l) => [l.kind, l.href, raw.slice(l.start, l.end)])).toEqual([
+      ['link', 'assets/a.pdf', 'assets/a.pdf'],
+      ['link', 'assets/b%20c.mp4', 'assets/b%20c.mp4'],
+      ['link', 'assets/b.jpg', 'assets/b.jpg'],
+      ['link', 'assets/R & D.pdf#page=2', 'assets/R &amp; D.pdf#page=2'],
+      ['link', 'assets/d.pdf', 'assets/d.pdf'],
+      ['image', 'assets/e.png', 'assets/e.png'],
+    ]);
+  });
+
   it('formats replacements in the style of the original link', () => {
     // relative with extension
     expect(formatLink('../plan/a.md', 'docs/n.md', 'archiv/a.md', 'index.md', 'abs')).toBe('../archiv/a.md#abs');

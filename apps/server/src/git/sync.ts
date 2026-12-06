@@ -77,8 +77,14 @@ export async function commitPending(t: SyncTarget, message: string, author: Auth
   message = message.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
   if (paths) {
     // Only files that really changed: a pathspec that matches nothing (created and deleted again) makes git fail.
-    const changed = await Promise.all(paths.map(async (p) => ((await git(t.dir, ['status', '--porcelain', '-z', '--', p], t.git)) ? p : null)));
-    scope = ['--', ...changed.filter((p): p is string => p !== null)];
+    // A few at a time: deleting a thousand files at once must not start a thousand git processes.
+    const changed: string[] = [];
+    for (let i = 0; i < paths.length; i += 16) {
+      const some = paths.slice(i, i + 16);
+      const states = await Promise.all(some.map((p) => git(t.dir, ['status', '--porcelain', '-z', '--', p], t.git)));
+      changed.push(...some.filter((_, j) => states[j]));
+    }
+    scope = ['--', ...changed];
     if (scope.length === 1) return null;
   }
   const status = await git(t.dir, ['status', '--porcelain', '-z', ...scope], t.git);

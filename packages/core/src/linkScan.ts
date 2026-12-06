@@ -3,15 +3,16 @@
 // SEE-DOC: docs/PLAN.md §2.5, §2.5a, DECISION: AD-006
 
 import type { Nodes } from 'mdast';
-import { htmlImageSources, isExternal, isScriptUrl, decodeUriSafe, unwrapDestination, type LocalLink } from './links.js';
+import { htmlFileReferences, htmlImageSources, isExternal, isScriptUrl, decodeUriSafe, unwrapDestination, type LocalLink } from './links.js';
 import { parseMarkdown } from './markdown/document.js';
 import { splitFrontmatter } from './markdown/frontmatter.js';
 
 /**
  * All non-external link, image and reference-definition destinations of a Markdown file,
  * with source offsets so they can be rewritten in place without touching anything else.
- * Images written as HTML (`<img src="…" width="…">`, what the editor saves for a resized image) count as images;
- * HTML inside code is no HTML and is left alone.
+ * Images written as HTML (`<img src="…" width="…">`, what the editor saves for a resized image) count as images, files
+ * other tags point to (`<a href="x.pdf">`, `<video src>`) as links – a file shown only that way is not unused (owner
+ * 06.12.). HTML inside code is no HTML and is left alone.
  */
 export function extractLinks(raw: string): LocalLink[] {
   const { frontmatter, body } = splitFrontmatter(raw);
@@ -27,10 +28,12 @@ export function extractLinks(raw: string): LocalLink[] {
     }
     if (node.type === 'html' && node.position) {
       const from = node.position.start.offset!;
-      for (const img of htmlImageSources(body.slice(from, node.position.end.offset!))) {
-        if (!img.raw || isExternal(img.raw) || img.raw.startsWith('#')) continue;
-        const start = offset + from + img.index;
-        out.push({ kind: 'image', raw: img.raw, href: img.raw, start, end: start + img.raw.length });
+      const html = body.slice(from, node.position.end.offset!);
+      const found = [...htmlImageSources(html).map((x) => ({ ...x, kind: 'image' as const })), ...htmlFileReferences(html).map((x) => ({ ...x, kind: 'link' as const }))];
+      for (const { kind, raw, index } of found) {
+        if (!raw || isExternal(raw) || raw.startsWith('#')) continue;
+        const start = offset + from + index;
+        out.push({ kind, raw, href: raw.replace(/&amp;/gi, '&'), start, end: start + raw.length });
       }
     }
     if ('children' in node) for (const c of node.children) visit(c);

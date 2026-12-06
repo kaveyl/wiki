@@ -70,6 +70,7 @@ export default {
   '„{path}“ löschen': 'Delete “{path}”',
   'Letzte Prüfung: {when}': 'Last check: {when}',
   'Keine Probleme gefunden.': 'No problems found.',
+  '… und {n} weitere (je Art stehen hier höchstens {max})': '… and {n} more (at most {max} of each kind are listed here)',
   'Prüfbericht {name}': 'Check report {name}',
   'keine Auffälligkeiten': 'no issues',
   // Activity.tsx

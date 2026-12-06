@@ -3,6 +3,32 @@
 What each release changes for people who run Kaveyl Wiki. The newest release is at the top; notes under
 “Upgrade notes” need attention before updating. Installation and updating: `INSTALLATION.md`.
 
+## 0.2.21 (Beta) – 2026-12-06
+
+The check and its nightly message only report what is really new, and changes made at the same time keep their author.
+
+### Upgrade notes
+- Replace the image and restart. No database change.
+
+### Changed
+- **Nightly run:** orphaned attachments no longer send a message – they are only listed under Settings → Tools → Check.
+- **Sidebar tree:** a folder with nothing in it but its own page has no arrow and is no longer bold. It stays a folder and
+  gets both with its first page.
+
+### Fixed
+- **Moving a folder:** its access rules now follow at the same moment. Until now someone shut out could read it at the new
+  place for a moment, while links were being repaired – and from then on, if the folder was moved again within that moment.
+- **Check:** files a page embeds only as HTML (`<a href="plan.pdf">`, `<video src>`, `<object data>`) counted as orphaned
+  and could be deleted from the report. They now count as used – also when a page is moved or encrypted.
+- **Nightly run:** known findings were reported as new after an update that changed their wording (0.2.16 did). The first night after this update only
+  notes what is there; the report under Settings → Tools → Check lists it.
+- **Authors in the history:** creating, moving, copying, importing, restoring or deleting pages (and adding files) while the
+  wiki was committing could record the change under the name of whoever had saved before. 0.2.20 fixed this for saving.
+- **Saving:** a write that hangs (for example on a network folder) no longer blocks every other change of that source.
+- **Backups:** the temporary copy of a backup from a network drive, made for browsing or restoring it, is removed after 10
+  to 20 minutes without use instead of staying until the next night.
+- **Check:** the report stopped at 200 findings per kind; deleting them moved the next ones up as new. It now counts all.
+
 ## 0.2.20 (Beta) – 2026-12-04
 
 Two fixes for teams and for connecting a Git hoster. Nothing else changes for people using the wiki.

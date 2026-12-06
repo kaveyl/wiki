@@ -72,7 +72,7 @@ export interface AgentDeps {
   /** Throws unless the user has `need` on every note and folder below `path` (as moving in the tree). */
   accessAll(req: FastifyRequest, mountId: string, path: string, need: Level): unknown;
   author(req: FastifyRequest): Author;
-  rulesMoved(mountId: string, from: string, to: string, toMountId?: string): void;
+  rulesMoving(mountId: string, from: string, to: string): () => void;
   audit(req: FastifyRequest, action: string, message: string, detail: Record<string, unknown>): void;
 }
 
@@ -196,7 +196,7 @@ export function createAgent(d: AgentDeps) {
   };
   const privateWarning = (pr: Pick<Proposal, 'kind' | 'mountId' | 'path' | 'toPath' | 'title' | 'chatId'>, runPrivate: boolean): Proposal['privateWarning'] => {
     if (pr.kind === 'move') {
-      // A rule of its own goes along (rulesMoved); otherwise the rules at the target decide.
+      // A rule of its own goes along (rulesMoving); otherwise the rules at the target decide.
       const own = d.rules.rules(pr.mountId).some((r) => !r.orphan && r.target !== 'mount' && r.path === pr.path);
       const from = /\.md$/i.test(pr.path) ? pr.path : `${pr.path}/x.md`;
       return !own && privateGrant(pr.mountId, from) && openToAll(pr.mountId, pr.toPath ?? '') ? 'move' : undefined;
@@ -246,7 +246,7 @@ export function createAgent(d: AgentDeps) {
       throw new AiAccessError('der Benutzer hat nicht auf alles im Ordner Schreibrecht');
     }
     // Without the path: the model (and its provider) must not learn names of folders closed for the AI (sec2-009).
-    if (d.rules.rules(mountId).some((r) => r.target !== 'mount' && r.path.startsWith(`${dir}/`) && r.level !== 'suggest'))
+    if (d.rules.places.of(mountId).some((r) => r.target !== 'mount' && r.path.startsWith(`${dir}/`) && r.level !== 'suggest'))
       throw new AiAccessError('der Ordner enthält etwas, das nicht für KI-Vorschläge freigegeben ist');
   };
 
@@ -686,8 +686,10 @@ export function createAgent(d: AgentDeps) {
           if (content.trim()) await d.notes.saveRaw(mount, result, content, created.hash, ai);
         } else if (pr.kind === 'move') {
           // Files that come along: only what the confirming user may read, as when moving in the tree.
-          result = await d.notes.move(mount, pr.path, pr.toPath!, ai, (ref) => d.levelIn(req, mount.id, ref, false) !== 'none');
-          d.rulesMoved(mount.id, pr.path, result);
+          let moved: (() => void) | undefined;
+          result = await d.notes
+            .move(mount, pr.path, pr.toPath!, ai, (ref) => d.levelIn(req, mount.id, ref, false) !== 'none', (f, t) => (moved = d.rulesMoving(mount.id, f, t)))
+            .finally(() => moved?.());
         } else {
           result = await d.memory.remember(mount, pr.content ?? '', ai);
         }

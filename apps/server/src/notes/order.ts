@@ -79,9 +79,7 @@ async function changeOrder(
     const next = doc.toString();
     if (next === current) return;
     const empty = doc.contents == null || (isMap(doc.contents) && doc.contents.items.length === 0);
-    if (!order.length && empty) await rm(abs, { force: true });
-    else await atomicWrite(abs, next);
-    await manager.touched(mount, [rel], author, message ?? `Reihenfolge in ${dir || 'Wurzel'} geändert`);
+    await manager.touched(mount, [rel], author, message ?? `Reihenfolge in ${dir || 'Wurzel'} geändert`, () => (!order.length && empty ? rm(abs, { force: true }) : atomicWrite(abs, next)));
   });
 }
 
@@ -156,9 +154,7 @@ export async function setFolderEncrypted(manager: MountManager, dataPath: string
     const next = doc.toString();
     if (next === current) return;
     const empty = doc.contents == null || (isMap(doc.contents) && doc.contents.items.length === 0);
-    if (!encrypted && empty) await rm(abs, { force: true });
-    else await atomicWrite(abs, next);
-    await manager.touched(mount, [rel], author, encrypted ? `Ordner ${dir} verschlüsselt` : `Verschlüsselung von ${dir} aufgehoben`);
+    await manager.touched(mount, [rel], author, encrypted ? `Ordner ${dir} verschlüsselt` : `Verschlüsselung von ${dir} aufgehoben`, () => (!encrypted && empty ? rm(abs, { force: true }) : atomicWrite(abs, next)));
   });
 }
 
@@ -220,9 +216,7 @@ export async function writeTagColors(
     const next = doc.toString();
     if (next === current || (!current && next.trim() === '{}')) return false;
     const empty = doc.contents == null || (isMap(doc.contents) && doc.contents.items.length === 0);
-    if (empty) await rm(abs, { force: true });
-    else await atomicWrite(abs, next);
-    await manager.touched(mount, [FOLDER_META], author, message);
+    await manager.touched(mount, [FOLDER_META], author, message, () => (empty ? rm(abs, { force: true }) : atomicWrite(abs, next)));
     return true;
   });
 }

@@ -93,7 +93,7 @@ export interface AppContext {
   /** Like access, for a whole folder: also every rule below must allow `need`. */
   accessAll(req: FastifyRequest, mountId: string, path: string, need: Level): Mount;
   /** Folder rules (ACL and AI release) follow a folder moved in the app. */
-  rulesMoved(mountId: string, from: string, to: string, toMountId?: string): void;
+  rulesMoving(mountId: string, from: string, to: string): () => void;
   /** Rules (ACL, AI) of a move to another source, in steps – see rulesAcross in app.ts. */
   rulesAcross(mountId: string, from: string): RulesAcross;
   mountVisible(req: FastifyRequest, mountId: string): boolean;

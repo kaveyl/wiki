@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,8 +13,12 @@ import { MountManager } from '../mounts/manager.js';
 import { MountStore, PathError, repoDir, type Mount } from '../mounts/model.js';
 import { SecretStore } from '../secrets.js';
 import { ActivityLog } from '../activity.js';
+import { replaceAttachment, storeAttachment } from './attachments.js';
+import { setFolderEncrypted, writeOrder, writeTagColors } from './order.js';
+import { saveAsTemplate } from './templates.js';
 import { ConflictError, ForbiddenError, NotFoundError, NoteService, fileNameFor, localReferences } from './service.js';
 
+const sha1 = (s: string) => createHash('sha1').update(s).digest('hex');
 const USER = { name: 'Anna', email: 'anna@example.test' };
 const silent = { info() {}, warn() {}, error() {} };
 const EXT_ENV = { GIT_AUTHOR_NAME: 'Ext', GIT_AUTHOR_EMAIL: 'e@x', GIT_COMMITTER_NAME: 'Ext', GIT_COMMITTER_EMAIL: 'e@x' };
@@ -372,6 +377,250 @@ describe('commit message of a batch', () => {
       ['Tom', []],
       ['Maria', []],
     ]);
+  });
+
+  describe('a batch commit and writes at the same time', () => {
+    const MARIA = { name: 'Maria', email: 'maria@example.test' };
+    const TOM = { name: 'Tom', email: 'tom@example.test' };
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 150));
+    const gate = () => {
+      let open!: () => void;
+      let fail!: (e: Error) => void;
+      const held = new Promise<void>((resolve, reject) => ((open = resolve), (fail = reject)));
+      return { held, open, fail };
+    };
+    /** A batch commit that runs until `held` settles; resolves once it is under way. */
+    const heldCommit = async (mount: Mount, held: Promise<void>) => {
+      await manager.flush(); // a sync of the set-up still in the queue
+      const taken = vi.spyOn(manager as unknown as { takeBatch(): () => Promise<void> }, 'takeBatch').mockImplementationOnce(() => () => held);
+      const commit = manager.commitNow(mount);
+      commit.catch(() => undefined);
+      await vi.waitFor(() => expect(taken).toHaveBeenCalled());
+      taken.mockRestore();
+      return { commit };
+    };
+    const snapshot = (dir: string): Record<string, string> =>
+      Object.fromEntries(
+        readdirSync(dir, { recursive: true, withFileTypes: true })
+          .filter((e) => e.isFile())
+          .map((e) => join(e.parentPath, e.name))
+          .filter((p) => !p.includes('/.git/'))
+          .map((p) => [p, readFileSync(p, 'utf8')]),
+      );
+
+    const writes: [string, (m: Mount) => Promise<unknown>][] = [
+      ['save', async (m) => notes.saveRaw(m, 'home.md', '# Neu\n', (await notes.read(m, 'home.md')).hash, TOM)],
+      ['create', (m) => notes.create(m, '', 'Neu', 'file', TOM)],
+      ['import one page', (m) => notes.importNote(m, '', 'Neu.md', '# Neu\n', TOM)],
+      ['import', (m) => notes.writeImport(m, '', 'Import', [{ path: 'a.md', content: '# A\n' }], [], TOM, 'import', { name: 'Bericht.md', text: () => '# Bericht\n' })],
+      ['move', (m) => notes.move(m, 'home.md', 'start.md', TOM)],
+      ['copy', (m) => notes.copy(m, m, 'home.md', '', TOM)],
+      ['link repair', (m) => notes.repairLinks(m, [{ from: 'weg.md', to: 'da.md' }], TOM)],
+      ['save as', (m) => notes.saveNoteAs(m, 'home.md', '# Neu\n', m, 'neu.md', TOM, 'save as')],
+      ['restore from a backup', (m) => notes.writeRestored(m, [{ rel: 'alt.md', data: Buffer.from('# Alt\n') }], TOM, 'restore')],
+      ['add an attachment', (m) => storeAttachment(manager, config.dataPath, m, 'home.md', 'plan.pdf', Buffer.from('%PDF'), 1000, TOM)],
+      ['replace an attachment', (m) => replaceAttachment(manager, config.dataPath, m, 'assets/alt.pdf', Buffer.from('%PDF neu'), 1000, TOM)],
+      ['tag colors', (m) => writeTagColors(manager, config.dataPath, m, { rezept: 'red' }, TOM, 'colors')],
+      ['encrypt a folder', (m) => setFolderEncrypted(manager, config.dataPath, m, 'ordner', true, TOM)],
+      ['delete', (m) => notes.delete(m, 'da.md', TOM)],
+      ['move to another source', async (m) => notes.moveAcross(m, (await manager.list()).find((x) => x.id !== m.id)!, 'da.md', 'da.md', TOM)],
+      ['restore from the trash', async (m) => notes.restoreFromTrash(m, (await notes.trash(m))[0]!.id, undefined, TOM)],
+      ['order', (m) => writeOrder(manager, config.dataPath, m, '', ['home.md'], TOM)],
+      ['template', (m) => saveAsTemplate(manager, config.dataPath, m, '# Vorlage\n', 'Vorlage', TOM)],
+    ];
+    it.each(writes)('%s waits for a running commit', async (_name, write) => {
+      config.commitDelaySec = 60;
+      const { mount } = await remoteFixture();
+      const dir = repoDir(mount, config.dataPath);
+      writeFileSync(join(dir, 'docs/da.md'), '# Da\n');
+      writeFileSync(join(dir, 'docs/link.md'), '[Weg](weg.md)\n');
+      mkdirSync(join(dir, 'docs/assets'));
+      mkdirSync(join(dir, 'docs/ordner'));
+      writeFileSync(join(dir, 'docs/assets/alt.pdf'), '%PDF');
+      await manager.reindex(mount, ['da.md', 'link.md'], USER);
+      // Something for the trash, and a second source.
+      await notes.delete(mount, await notes.create(mount, '', 'Gelöscht', 'file', USER), USER);
+      mkdirSync(join(root, 'zweite'));
+      await manager.create({ name: 'Zweite', type: 'local', source: join(root, 'zweite') });
+      const { held, open } = gate();
+      const { commit } = await heldCommit(mount, held);
+      const before = snapshot(dir);
+      const done = write(mount);
+      await pause();
+      expect(snapshot(dir)).toEqual(before);
+      open();
+      await Promise.all([commit, done]);
+      expect(snapshot(dir)).not.toEqual(before);
+    });
+
+    it('names are checked after the wait: nothing is overwritten (diff check 0.2.21)', async () => {
+      config.commitDelaySec = 60;
+      const { mount } = await remoteFixture();
+      for (const n of ['a', 'b', 'c']) await notes.create(mount, '', n, 'file', USER, { body: `Text ${n}` });
+      const { held, open } = gate();
+      const { commit } = await heldCommit(mount, held);
+      await pause();
+      const ops = [
+        notes.move(mount, 'a.md', 'ziel.md', MARIA),
+        notes.move(mount, 'b.md', 'ziel.md', TOM),
+        notes.create(mount, '', 'Neu', 'file', MARIA, { body: 'Maria' }),
+        notes.create(mount, '', 'Neu', 'file', TOM, { body: 'Tom' }),
+      ];
+      const settled = Promise.allSettled(ops);
+      await pause();
+      open();
+      await commit;
+      const [m1, m2, c1, c2] = (await settled) as [PromiseSettledResult<string>, PromiseSettledResult<string>, PromiseSettledResult<string>, PromiseSettledResult<string>];
+      expect([m1.status, m2.status].sort()).toEqual(['fulfilled', 'rejected']);
+      expect((m1.status === 'rejected' ? m1 : (m2 as PromiseRejectedResult)).reason).toBeInstanceOf(ConflictError);
+      const text = (p: string) => readFileSync(join(repoDir(mount, config.dataPath), 'docs', p), 'utf8');
+      expect(text('ziel.md')).toContain(m1.status === 'fulfilled' ? 'Text a' : 'Text b');
+      expect(text(m1.status === 'fulfilled' ? 'b.md' : 'a.md')).toContain(m1.status === 'fulfilled' ? 'Text b' : 'Text a');
+      expect([c1, c2].map((c) => (c as PromiseFulfilledResult<string>).value).sort()).toEqual(['Neu 2.md', 'Neu.md']);
+      expect(text('Neu.md') + text('Neu 2.md')).toMatch(/(?=[^]*Maria)(?=[^]*Tom)/);
+    });
+
+    it.each(['delete', 'move'] as const)('a save waiting for a commit goes before a %s of the same page – nothing comes back, nothing is lost', async (what) => {
+      config.commitDelaySec = 60;
+      const { mount } = await remoteFixture();
+      const { held, open } = gate();
+      const { commit } = await heldCommit(mount, held);
+      const save = notes.saveRaw(mount, 'home.md', '# Toms Text\n', (await notes.read(mount, 'home.md')).hash, TOM);
+      await pause();
+      const other = what === 'delete' ? notes.delete(mount, 'home.md', MARIA) : notes.move(mount, 'home.md', 'neu.md', MARIA);
+      await pause();
+      // Started after the move: lands at the new place.
+      const late = what === 'move' ? notes.saveRaw(mount, 'home.md', '# Toms Text\n\nMehr.\n', sha1('# Toms Text\n'), TOM, { followMove: () => true }) : null;
+      open();
+      await Promise.all([commit, save, other]);
+      const dir = join(repoDir(mount, config.dataPath), 'docs');
+      expect(existsSync(join(dir, 'home.md'))).toBe(false);
+      if (late) {
+        expect((await late).path).toBe('neu.md');
+        expect(readFileSync(join(dir, 'neu.md'), 'utf8')).toBe('# Toms Text\n\nMehr.\n');
+      } else {
+        const item = (await notes.trash(mount)).find((t) => t.path.endsWith('home.md'))!;
+        await notes.restoreFromTrash(mount, item.id, undefined, MARIA);
+        expect(readFileSync(join(dir, 'home.md'), 'utf8')).toBe('# Toms Text\n');
+      }
+    });
+
+    it('a quote in a file name never ends an HTML attribute when links are repaired', async () => {
+      const { mount } = await remoteFixture();
+      const dir = join(repoDir(mount, config.dataPath), 'docs');
+      mkdirSync(join(dir, 'o'));
+      writeFileSync(join(dir, 'o/a.md'), '# A\n');
+      writeFileSync(join(dir, 'o/x.pdf'), '%PDF');
+      writeFileSync(join(dir, 'html.md'), '<a href="o/x.pdf">x</a> und <img src=\'o/x.pdf\'>\n');
+      await manager.reindex(mount, ['o/a.md', 'html.md'], USER);
+      await notes.move(mount, 'o', `o"p'q`, USER);
+      expect(readFileSync(join(dir, 'html.md'), 'utf8')).toBe('<a href="o%22p%27q/x.pdf">x</a> und <img src=\'o%22p%27q/x.pdf\'>\n');
+    });
+
+    it('a copy takes the next free name when its own is taken meanwhile', async () => {
+      config.commitDelaySec = 60;
+      const { mount } = await remoteFixture();
+      const { held, open } = gate();
+      const { commit } = await heldCommit(mount, held);
+      const copy = notes.copy(mount, mount, 'home.md', '', TOM);
+      await pause();
+      writeFileSync(join(repoDir(mount, config.dataPath), 'docs/home (Kopie).md'), '# Anders\n');
+      open();
+      await commit;
+      expect((await copy).path).toBe('home (Kopie 2).md');
+    });
+
+    it('a long write does not keep others from saving, nor a deletion from going through', async () => {
+      config.commitDelaySec = 60;
+      manager.busyWaitMs = 3000;
+      const { mount } = await remoteFixture();
+      await notes.create(mount, '', 'Weg', 'file', MARIA);
+      await manager.commitNow(mount);
+      const { held, open } = gate();
+      const long = manager.inBatch(mount, TOM, () => held);
+      // A look at the trash waits only shortly for the long write.
+      let t = Date.now();
+      await manager.commitPendingNow(mount);
+      expect(Date.now() - t).toBeLessThan(2500);
+      // A commit waits for it – saving goes on meanwhile.
+      await notes.create(mount, '', 'Eins', 'file', MARIA);
+      const commit = manager.commitNow(mount);
+      await pause();
+      t = Date.now();
+      await notes.create(mount, '', 'Zwei', 'file', MARIA);
+      expect(Date.now() - t).toBeLessThan(1000);
+      open();
+      await Promise.all([long, commit]);
+    });
+
+    it('a copy that fails half-way leaves what it wrote under its own author', async () => {
+      config.commitDelaySec = 60;
+      const { mount } = await remoteFixture();
+      const dir = join(repoDir(mount, config.dataPath), 'docs');
+      const res = manager.touched(mount, ['halb.md'], TOM, undefined, () => {
+        writeFileSync(join(dir, 'halb.md'), '# Halb\n');
+        return Promise.reject(new Error('disk full'));
+      }, { partial: true });
+      await expect(res).rejects.toThrow('disk full');
+      await notes.create(mount, '', 'Maria', 'file', MARIA);
+      await manager.commitNow(mount);
+      expect((await notes.history(mount, 'halb.md')).versions[0]).toMatchObject({ author: 'Tom' });
+    });
+
+    it('a commit that fails lets the next save through', async () => {
+      config.commitDelaySec = 60;
+      const { mount } = await remoteFixture();
+      const { held, fail } = gate();
+      const { commit } = await heldCommit(mount, held);
+      const save = notes.create(mount, '', 'Danach', 'file', TOM);
+      await pause();
+      fail(new Error('disk full'));
+      await expect(commit).rejects.toThrow('disk full');
+      expect(await save).toBe('Danach.md');
+      await manager.commitNow(mount);
+      expect((await notes.history(mount, 'Danach.md')).versions[0]).toMatchObject({ author: 'Tom' });
+    });
+
+    it('waits for every write under way, not only the first', async () => {
+      config.commitDelaySec = 60;
+      const { mount } = await remoteFixture();
+      const dir = repoDir(mount, config.dataPath);
+      const head = async () => (await git(dir, ['rev-parse', 'HEAD'])).trim();
+      const start = await head();
+      const a = gate();
+      const b = gate();
+      const slow = (rel: string, author: typeof TOM, held: Promise<void>) => manager.touched(mount, [rel], author, undefined, () => held.then(() => writeFileSync(join(dir, 'docs', rel), `# ${rel}\n`)));
+      const writesUnderWay = [slow('a.md', MARIA, a.held), slow('b.md', TOM, b.held)];
+      const commit = manager.commitNow(mount);
+      a.open();
+      await pause();
+      expect(await head()).toBe(start);
+      b.open();
+      await Promise.all([...writesUnderWay, commit]);
+      expect((await notes.history(mount, 'a.md')).versions[0]).toMatchObject({ author: 'Maria' });
+      expect((await notes.history(mount, 'b.md')).versions[0]).toMatchObject({ author: 'Tom' });
+    });
+
+    it('does not wait for ever for a write that hangs – and leaves its files to their own author', async () => {
+      config.commitDelaySec = 60;
+      manager.busyWaitMs = 100;
+      const { mount } = await remoteFixture();
+      const dir = repoDir(mount, config.dataPath);
+      await notes.create(mount, '', 'Maria', 'file', MARIA);
+      const { held, open } = gate();
+      const tom = manager.inBatch(mount, TOM, async (join_) => {
+        writeFileSync(join(dir, 'docs/tom.md'), '# Tom\n');
+        await held;
+        join_(['tom.md']);
+      });
+      await manager.commitNow(mount);
+      expect((await notes.history(mount, 'Maria.md')).versions[0]).toMatchObject({ author: 'Maria' });
+      expect((await notes.history(mount, 'tom.md')).versions).toEqual([]);
+      open();
+      await tom;
+      await manager.commitNow(mount);
+      expect((await notes.history(mount, 'tom.md')).versions[0]).toMatchObject({ author: 'Tom' });
+    });
   });
 });
 

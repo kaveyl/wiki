@@ -318,6 +318,21 @@ test('expand and collapse: everything, per source and per folder; "+" makes note
   await dialog.getByRole('textbox').first().press('Enter');
   await expect.poll(() => existsSync(join(NOTES, 'plan/Unterordner'))).toBe(true);
   await expect(tree().getByText('Unterordner', { exact: true }).first()).toBeVisible();
+  // A folder with only its own page: still a folder, but nothing to open and as quiet as a page (owner 06.12.).
+  const empty = tree().locator('[data-path="plan/Unterordner"]');
+  await expect(empty).toHaveAttribute('data-dir', '1');
+  await expect(empty).not.toHaveAttribute('aria-expanded', /./);
+  await expect(empty.locator('svg.lucide-chevron-right')).toHaveCount(0);
+  await expect(empty).not.toHaveClass(/min-h-\[26px\]/);
+  await empty.hover();
+  await expect(empty.getByRole('button', { name: 'Neu …' })).toBeVisible();
+  await expect(empty.getByRole('button', { name: /Alles darunter/ })).toHaveCount(0);
+  // With its first page it opens like every folder.
+  writeFileSync(join(NOTES, 'plan/Unterordner/drin.md'), '# drin\n');
+  await expect(empty).toHaveAttribute('aria-expanded', /true|false/, { timeout: 15_000 });
+  await expect(empty.locator('svg.lucide-chevron-right')).toHaveCount(1);
+  rmSync(join(NOTES, 'plan/Unterordner/drin.md'));
+  await expect(empty).not.toHaveAttribute('aria-expanded', /./, { timeout: 15_000 });
   // Now "plan" has a sub-folder. Alt+click on the arrow closes it all …
   await plan.hover();
   await expect(plan.getByRole('button', { name: /Alles darunter (auf|zu)klappen/ })).toBeVisible();

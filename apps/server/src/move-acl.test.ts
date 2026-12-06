@@ -1,11 +1,13 @@
 // Moving a folder takes everything in it along: rights count for all of it, whatever the folder is called and whatever
 // files it holds (audit sec2-010, sec2-011); folder rules follow the folder.
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp, type App } from './app.js';
 import { loadConfig } from './config.js';
+import { RulePlaces } from './acl/places.js';
+import { NoteService } from './notes/service.js';
 
 let root: string;
 let wiki: string;
@@ -57,6 +59,160 @@ it('a folder whose name ends in „.md“ is checked as a folder; its rules foll
   expect((await inject('POST', `/api/notes/${mountId}/move`, admin, { from: 'offen/ordner.md', to: 'offen/neu.md' })).statusCode).toBe(200);
   expect(existsSync(join(wiki, 'offen/neu.md/zu/geheim.md'))).toBe(true);
   expect((await inject('GET', `/api/notes/${mountId}/offen/neu.md/zu/geheim.md`, eva)).statusCode).toBe(404);
+});
+
+it('while a folder moves, its closed folders and notes are closed at both places – reading, search, tree (0.2.21)', async () => {
+  writeFileSync(join(wiki, 'offen', 'ordner.md', 'privat.md'), '# Geheimwort\n');
+  const end = Date.now() + 5000;
+  while (!(await inject('GET', `/api/tree/${mountId}`, admin)).body.includes('ordner.md/privat.md') && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+  const evaId = (app.db.prepare("SELECT id FROM users WHERE username = 'eva'").get() as { id: string }).id;
+  expect((await inject('POST', `/api/acl/${mountId}`, admin, { target: 'note', path: 'offen/ordner.md/privat.md', subject: 'user', subjectId: evaId, level: 'none' })).statusCode).toBe(200);
+  const seen: string[] = [];
+  const look = async (when: string) => {
+    for (const p of ['zu/geheim.md', 'privat.md'])
+      for (const dir of ['ordner.md', 'neu.md']) {
+        const code = (await inject('GET', `/api/notes/${mountId}/offen/${dir}/${p}`, eva)).statusCode;
+        if (code !== 404) seen.push(`${when}: ${dir}/${p} ${code}`);
+      }
+    const tree = (await inject('GET', `/api/tree/${mountId}`, eva)).body;
+    if (/geheim\.md|privat\.md/.test(tree)) seen.push(`${when}: tree`);
+    for (const q of ['Geheim', 'Geheimwort']) {
+      const found = (await inject('GET', `/api/search?q=${q}`, eva)).body;
+      if (/geheim\.md|privat\.md/.test(found)) seen.push(`${when}: search ${found}`);
+    }
+  };
+  // Renamed, not yet indexed …
+  const reindex = app.manager.reindex.bind(app.manager);
+  const spy = vi.spyOn(app.manager, 'reindex').mockImplementationOnce(async (...args) => {
+    await look('before the index');
+    return reindex(...args);
+  });
+  // … and indexed, links being repaired.
+  const repair = vi.spyOn(NoteService.prototype, 'repairLinks').mockImplementationOnce(async () => {
+    await look('repairing links');
+    return { files: [], links: 0 };
+  });
+  expect((await inject('GET', `/api/search?q=Geheimwort`, admin)).body).toContain('privat.md');
+  try {
+    expect((await inject('POST', `/api/notes/${mountId}/move`, admin, { from: 'offen/ordner.md', to: 'offen/neu.md' })).statusCode).toBe(200);
+    expect(spy).toHaveBeenCalled();
+    expect(repair).toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+    repair.mockRestore();
+  }
+  await look('afterwards');
+  expect(seen).toEqual([]);
+  for (const p of ['zu/geheim.md', 'privat.md']) expect((await inject('GET', `/api/notes/${mountId}/offen/neu.md/${p}`, admin)).statusCode).toBe(200);
+  // Moved, not copied: one rule each, at the new place.
+  const rows = app.db.prepare("SELECT path FROM acl_rules WHERE target = 'folder' ORDER BY path").all() as { path: string }[];
+  expect(rows.map((r) => r.path)).toEqual(['offen/neu.md/zu', 'offen/nurpdf/zu']);
+});
+
+it.each(['offen/ende', 'offen/ordner.md'])('moved on to %s while the first move still repairs links: closed there for good (0.2.21)', async (to) => {
+  const repair = vi.spyOn(NoteService.prototype, 'repairLinks').mockImplementationOnce(async () => {
+    expect((await inject('POST', `/api/notes/${mountId}/move`, admin, { from: 'offen/neu', to })).statusCode).toBe(200);
+    expect((await inject('GET', `/api/notes/${mountId}/${to}/zu/geheim.md`, eva)).statusCode).toBe(404);
+    return { files: [], links: 0 };
+  });
+  try {
+    expect((await inject('POST', `/api/notes/${mountId}/move`, admin, { from: 'offen/ordner.md', to: 'offen/neu' })).statusCode).toBe(200);
+  } finally {
+    repair.mockRestore();
+  }
+  expect((await inject('GET', `/api/notes/${mountId}/${to}/zu/geheim.md`, admin)).statusCode).toBe(200);
+  expect((await inject('GET', `/api/notes/${mountId}/${to}/zu/geheim.md`, eva)).statusCode).toBe(404);
+  const rows = app.db.prepare("SELECT path FROM acl_rules WHERE target = 'folder' ORDER BY path").all() as { path: string }[];
+  expect(rows.map((r) => r.path)).toContain(`${to}/zu`);
+});
+
+it('a right saved at the old place while the folder moves leaves the rule at the new one (0.2.21)', async () => {
+  const evaId = (app.db.prepare("SELECT id FROM users WHERE username = 'eva'").get() as { id: string }).id;
+  const repair = vi.spyOn(NoteService.prototype, 'repairLinks').mockImplementationOnce(async () => {
+    await inject('POST', `/api/acl/${mountId}`, admin, { target: 'folder', path: 'offen/ordner.md/zu', subject: 'user', subjectId: evaId, level: 'write' });
+    return { files: [], links: 0 };
+  });
+  try {
+    expect((await inject('POST', `/api/notes/${mountId}/move`, admin, { from: 'offen/ordner.md', to: 'offen/neu' })).statusCode).toBe(200);
+  } finally {
+    repair.mockRestore();
+  }
+  expect((await inject('GET', `/api/notes/${mountId}/offen/neu/zu/geheim.md`, admin)).statusCode).toBe(200);
+  expect((await inject('GET', `/api/notes/${mountId}/offen/neu/zu/geheim.md`, eva)).statusCode).toBe(404);
+});
+
+it('a new page at the name of one just moved away goes to another source: the moved one keeps its rule, the new one gets none (0.2.21)', async () => {
+  mkdirSync(join(root, 'projekte', 'ziel'), { recursive: true });
+  writeFileSync(join(wiki, 'plan.md'), '# Plan\n');
+  const end = Date.now() + 5000;
+  while (!(await inject('GET', `/api/tree/${mountId}`, admin)).body.includes('plan.md') && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+  const target = ((await inject('POST', '/api/mounts', admin, { type: 'local', source: join(root, 'projekte', 'ziel'), name: 'Ziel' })).json() as { id: string }).id;
+  const evaId = (app.db.prepare("SELECT id FROM users WHERE username = 'eva'").get() as { id: string }).id;
+  expect((await inject('POST', `/api/acl/${mountId}`, admin, { target: 'note', path: 'plan.md', subject: 'user', subjectId: evaId, level: 'none' })).statusCode).toBe(200);
+  const codes: number[] = [];
+  const repair = vi.spyOn(NoteService.prototype, 'repairLinks').mockImplementationOnce(async () => {
+    writeFileSync(join(wiki, 'plan.md'), '# Neuer Plan\n');
+    await app.manager.reindex(app.manager.get(mountId)!, ['plan.md'], { name: 'Anna', email: 'anna@example.test' });
+    codes.push((await inject('POST', `/api/notes/${mountId}/move`, admin, { from: 'plan.md', to: 'plan.md', toMountId: target })).statusCode);
+    return { files: [], links: 0 };
+  });
+  try {
+    codes.push((await inject('POST', `/api/notes/${mountId}/move`, admin, { from: 'plan.md', to: 'plan-alt.md' })).statusCode);
+  } finally {
+    repair.mockRestore();
+  }
+  expect(codes).toEqual([200, 200]);
+  expect((await inject('GET', `/api/notes/${mountId}/plan-alt.md`, admin)).statusCode).toBe(200);
+  expect((await inject('GET', `/api/notes/${mountId}/plan-alt.md`, eva)).statusCode).toBe(404);
+  expect((await inject('GET', `/api/notes/${target}/plan.md`, eva)).statusCode).toBe(200);
+});
+
+it('a closed page moved on to another source while the first move still runs stays closed there (0.2.21)', async () => {
+  mkdirSync(join(root, 'projekte', 'ziel'), { recursive: true });
+  writeFileSync(join(wiki, 'plan.md'), '# Plan\n');
+  const end = Date.now() + 5000;
+  while (!(await inject('GET', `/api/tree/${mountId}`, admin)).body.includes('plan.md') && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+  const target = ((await inject('POST', '/api/mounts', admin, { type: 'local', source: join(root, 'projekte', 'ziel'), name: 'Ziel' })).json() as { id: string }).id;
+  const evaId = (app.db.prepare("SELECT id FROM users WHERE username = 'eva'").get() as { id: string }).id;
+  expect((await inject('POST', `/api/acl/${mountId}`, admin, { target: 'note', path: 'plan.md', subject: 'user', subjectId: evaId, level: 'none' })).statusCode).toBe(200);
+  let code = 0;
+  // Renamed, not yet indexed: the rule is still stored at the old name.
+  const reindex = app.manager.reindex.bind(app.manager);
+  const spy = vi.spyOn(app.manager, 'reindex').mockImplementationOnce(async (...args) => {
+    code = (await inject('POST', `/api/notes/${mountId}/move`, admin, { from: 'neu.md', to: 'neu.md', toMountId: target })).statusCode;
+    return reindex(...args);
+  });
+  try {
+    await inject('POST', `/api/notes/${mountId}/move`, admin, { from: 'plan.md', to: 'neu.md' });
+  } finally {
+    spy.mockRestore();
+  }
+  expect(code).toBe(200);
+  expect((await inject('GET', `/api/notes/${target}/neu.md`, admin)).statusCode).toBe(200);
+  expect((await inject('GET', `/api/notes/${target}/neu.md`, eva)).statusCode).toBe(404);
+});
+
+it('many overlapping moves: each rule counts once per place (0.2.21)', () => {
+  const stored = [
+    { id: 'f', target: 'folder', path: 'a' },
+    { id: 'n', target: 'note', path: 'a/x.md' },
+    { id: 'm', target: 'mount', path: '' },
+  ];
+  let rules = [...stored];
+  const places = new RulePlaces<(typeof stored)[number] & { orphan?: boolean }>(() => rules, () => (rules = [...stored]));
+  const ends: (() => void)[] = [];
+  const name = (i: number) => (i % 2 ? 'a' : `b${i}`);
+  for (let i = 0; i < 40; i++) ends.push(places.moving('q', i ? name(i) : 'a', name(i + 1)));
+  expect(places.of('q').length).toBeLessThan(2 * 42 + 1);
+  expect(places.of('other')).toEqual(stored);
+  // Moved on before the index followed: the note rule holds at the last place, too.
+  for (const end of ends.splice(0)) end();
+  expect(places.of('q')).toEqual(stored);
+  const one = places.moving('q', 'a', 'b');
+  const two = places.moving('q', 'b', 'c');
+  one();
+  expect(places.of('q').filter((r) => r.id === 'n').map((r) => r.path)).toContain('c/x.md');
+  two();
 });
 
 it('to another source: files left behind stay protected, the rules hold at both places (sec2-012)', async () => {

@@ -80,6 +80,8 @@ describe('notes over 256 KB on the server', () => {
   it('find file addresses without the parser in linear time', () => {
     expect(fileReferences('![a](assets/a.png) [b](b.md) [c](https://x.y/c.pdf) <img src="x/y.png" width="3">\n[d]: ./d.pdf\n[e](#top)')).toEqual(['assets/a.png', 'x/y.png', './d.pdf']);
     const started = Date.now();
+    expect(fileReferences('<a href="assets/R &amp; D 1.pdf">x</a> <video src=\'v.mp4\'></video> <a href="b.md">')).toEqual(['assets/R & D 1.pdf', 'v.mp4']);
+    expect(fileReferences('```py\ndata = load_config()\nsrc=rows[1]\nhref = "x"\nif a < b and data=c.txt\n```')).toEqual([]);
     fileReferences(`${'](a '.repeat(64 * 1024)}${'<img '.repeat(50_000)}${'[x'.repeat(50_000)}`);
     expect(Date.now() - started).toBeLessThan(1000);
   });

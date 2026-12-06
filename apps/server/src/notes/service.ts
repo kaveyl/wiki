@@ -4,6 +4,7 @@
 // SEE-DOC: docs/PLAN.md §2.8, §2.9
 
 import { randomBytes } from 'node:crypto';
+import { lstatSync, renameSync } from 'node:fs';
 import { copyFile, constants as fsc, lstat, mkdir, readFile, rename, rm, rmdir, unlink, writeFile, readdir } from 'node:fs/promises';
 import { dirname, join, posix } from 'node:path';
 import {
@@ -123,9 +124,20 @@ export class NoteService {
    * the result names the new `path`.
    */
   async saveDoc(mount: Mount, path: string, doc: PMNode, baseHash: string, author: Author, opts: { followMove?: (to: string) => boolean } = {}): Promise<{ hash: string; changed: boolean; path?: string }> {
-    const moved = opts.followMove ? await this.movedTo(mount, path, opts.followMove) : null;
-    if (moved) return { ...(await this.locked(mount, moved, () => this.saveDocNow(mount, moved, doc, baseHash, author))), path: moved };
-    return this.locked(mount, path, () => this.saveDocNow(mount, path, doc, baseHash, author));
+    return this.savingAt(mount, path, opts.followMove, (p) => this.saveDocNow(mount, p, doc, baseHash, author));
+  }
+
+  private async savingAt(mount: Mount, path: string, followMove: ((to: string) => boolean) | undefined, save: (path: string) => Promise<{ hash: string; changed: boolean }>): Promise<{ hash: string; changed: boolean; path?: string }> {
+    const moved = followMove ? await this.movedTo(mount, path, followMove) : null;
+    if (moved) return { ...(await this.locked(mount, moved, () => save(moved))), path: moved };
+    try {
+      return await this.locked(mount, path, () => save(path));
+    } catch (e) {
+      // Moved while this save waited its turn.
+      const late = e instanceof NotFoundError && followMove ? await this.movedTo(mount, path, followMove) : null;
+      if (!late) throw e;
+      return { ...(await this.locked(mount, late, () => save(late))), path: late };
+    }
   }
 
   private async saveDocNow(mount: Mount, path: string, doc: PMNode, baseHash: string, author: Author): Promise<{ hash: string; changed: boolean }> {
@@ -147,9 +159,7 @@ export class NoteService {
    * an age block, unless the browser explicitly removes the encryption (`allowPlain`).
    */
   async saveRaw(mount: Mount, path: string, raw: string, baseHash: string, author: Author, opts: { allowPlain?: boolean; followMove?: (to: string) => boolean } = {}): Promise<{ hash: string; changed: boolean; path?: string }> {
-    const moved = opts.followMove ? await this.movedTo(mount, path, opts.followMove) : null;
-    if (moved) return { ...(await this.locked(mount, moved, () => this.saveRawNow(mount, moved, raw, baseHash, author, opts))), path: moved };
-    return this.locked(mount, path, () => this.saveRawNow(mount, path, raw, baseHash, author, opts));
+    return this.savingAt(mount, path, opts.followMove, (p) => this.saveRawNow(mount, p, raw, baseHash, author, opts));
   }
 
   /** Where a note that is gone from `path` was moved to a moment ago (only when it is really gone and the new one exists). */
@@ -293,18 +303,46 @@ export class NoteService {
     // An icon chosen in the „Neu“ dialog (Owner 30.10.), stored like „Icon ändern“ does (setMeta).
     const chosen = cleanIcon(icon);
     const content = chosen ? setFrontmatterKeys(plain, { icon: chosen }) : plain;
-    let rel: string;
     if (kind === 'dir') {
       const dirRel = await uniquePath(mount, this.dataPath, parentRel, base, '');
       await mkdir(absPath(mount, this.dataPath, dirRel));
-      rel = `${dirRel}/${mount.options.folderNote}`;
-    } else {
-      rel = await uniquePath(mount, this.dataPath, parentRel, base, '.md');
+      const rel = `${dirRel}/${mount.options.folderNote}`;
+      if (!fileFilter(mount)(rel)) throw new ForbiddenError('Der Mount-Filter würde diese Seite ausblenden');
+      await this.manager.touched(mount, [rel], author, `docs: ${rel} angelegt (Kaveyl Wiki)`, async () => {
+        await this.assertSealed(mount, rel, content);
+        await writeFile(absPath(mount, this.dataPath, rel), content, { flag: 'wx' });
+      });
+      return dirRel;
     }
-    if (!fileFilter(mount)(rel)) throw new ForbiddenError('Der Mount-Filter würde diese Seite ausblenden');
-    await writeFile(absPath(mount, this.dataPath, rel), content, { flag: 'wx' });
-    await this.manager.touched(mount, [rel], author, `docs: ${rel} angelegt (Kaveyl Wiki)`);
-    return kind === 'dir' ? posix.dirname(rel) : rel;
+    return this.writeNew(mount, parentRel, base, content, author, 'angelegt');
+  }
+
+  private async assertSealed(mount: Mount, rel: string, content: string) {
+    if (!isEncryptedNote(content) && (await inEncryptedFolder(mount, this.dataPath, rel))) throw new ForbiddenError('Ziel ist ein verschlüsselter Ordner – die Seite zuerst verschlüsseln');
+  }
+
+  /**
+   * Writes a new note `base.md` (`base 2.md` … when taken). Name and encryption are checked where it is written: waiting
+   * for a running commit, someone else may have taken the name or encrypted the folder.
+   */
+  private async writeNew(mount: Mount, parentRel: string, base: string, content: string, author: Author, what: string): Promise<string> {
+    const rel = await this.manager.inBatch(mount, author, async (join) => {
+      for (;;) {
+        const rel = await uniquePath(mount, this.dataPath, parentRel, base, '.md');
+        if (!fileFilter(mount)(rel)) throw new ForbiddenError('Der Mount-Filter würde diese Seite ausblenden');
+        await this.assertSealed(mount, rel, content);
+        try {
+          await writeFile(absPath(mount, this.dataPath, rel), content, { flag: 'wx' });
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
+          throw e;
+        }
+        join([rel], `docs: ${rel} ${what} (Kaveyl Wiki)`);
+        return rel;
+      }
+    });
+    await this.manager.reindex(mount, [rel], author);
+    return rel;
   }
 
   /**
@@ -320,12 +358,8 @@ export class NoteService {
     if (!isEncryptedNote(raw) && (await inEncryptedFolder(mount, this.dataPath, parentRel ? `${parentRel}/new.md` : 'new.md')))
       throw new ForbiddenError('Ziel ist ein verschlüsselter Ordner – die Seite zuerst verschlüsseln');
     await mkdir(absPath(mount, this.dataPath, parentRel), { recursive: true });
-    const rel = await uniquePath(mount, this.dataPath, parentRel, fileNameFor(fileName.replace(/\.(md|markdown)$/i, '')), '.md');
-    if (!fileFilter(mount)(rel)) throw new ForbiddenError('Der Mount-Filter würde diese Seite ausblenden');
     const content = mount.options.writeMetadata ? setFrontmatterKeys(raw, { id: ulid() }) : setFrontmatterKeys(raw, { id: undefined });
-    await writeFile(absPath(mount, this.dataPath, rel), content, { flag: 'wx' });
-    await this.manager.touched(mount, [rel], author, `docs: ${rel} importiert (Kaveyl Wiki)`);
-    return rel;
+    return this.writeNew(mount, parentRel, fileNameFor(fileName.replace(/\.(md|markdown)$/i, '')), content, author, 'importiert');
   }
 
   /**
@@ -379,16 +413,18 @@ export class NoteService {
       await writeFile(abs, data, { flag: 'wx' });
       written.push(rel);
     };
-    for (const n of notes) {
-      if (isEncryptedNote(n.content)) {
-        skipped.push(n.path);
-        continue;
+    await this.manager.touched(mount, written, author, message, async () => {
+      if (await inEncryptedFolder(mount, this.dataPath, `${folder}/new.md`)) throw new ForbiddenError('Ziel ist ein verschlüsselter Ordner – dorthin lässt sich nichts importieren');
+      for (const n of notes) {
+        if (isEncryptedNote(n.content)) {
+          skipped.push(n.path);
+          continue;
+        }
+        await put(n.path, setFrontmatterKeys(n.content, { id: mount.options.writeMetadata ? ulid() : undefined }));
       }
-      await put(n.path, setFrontmatterKeys(n.content, { id: mount.options.writeMetadata ? ulid() : undefined }));
-    }
-    for (const f of files) await put(f.path, await f.data());
-    await put(report.name, report.text(folder, skipped));
-    await this.manager.touched(mount, written, author, message);
+      for (const f of files) await put(f.path, await f.data());
+      await put(report.name, report.text(folder, skipped));
+    });
     return { folder, written, skipped };
   }
 
@@ -399,8 +435,11 @@ export class NoteService {
     if (!encrypted) throw new ForbiddenError(isDir ? 'Ziel ist ein verschlüsselter Ordner – den Ordner zuerst verschlüsseln' : 'Ziel ist ein verschlüsselter Ordner – die Seite zuerst verschlüsseln');
   }
 
-  /** Renames or moves a note or folder within the mount. Returns the new path. `readable` limits the files that come along. */
-  async move(mount: Mount, from: string, to: string, author: Author, readable?: (ref: string) => boolean): Promise<string> {
+  /**
+   * Renames or moves a note or folder within the mount. Returns the new path. `readable` limits the files that come along;
+   * `renamed` runs at the very moment it is at its new place – folder rules must follow before anyone can read it there.
+   */
+  async move(mount: Mount, from: string, to: string, author: Author, readable?: (ref: string) => boolean, renamed?: (from: string, to: string) => void): Promise<string> {
     this.assertWritable(mount);
     const fromRel = cleanRelPath(from);
     const toRel = cleanRelPath(to);
@@ -414,16 +453,25 @@ export class NoteService {
     if (!st) throw new NotFoundError(fromRel);
     if (await lstat(dst).catch(() => null)) throw new ConflictError(null, null);
     if (st.isFile() && !fileFilter(mount)(toRel)) throw new ForbiddenError('Der Mount-Filter würde die Seite ausblenden');
-    await mkdir(dirname(dst), { recursive: true });
-    await rename(src, dst);
-    // An encrypted note into another folder: the server cannot rewrite the links inside its age block, so the files it
-    // lists (encrypted attachments) are copied to the same place next to it – the old ones stay for other notes.
-    const along: string[] = [];
-    if (st.isFile() && posix.dirname(fromRel) !== posix.dirname(toRel)) {
-      const raw = (await this.readRaw(mount, toRel)) ?? '';
-      if (isEncryptedNote(raw)) along.push(...(await this.bringAlong(mount, fromRel, raw, mount, toRel, undefined, readable)).written);
-    }
-    await this.manager.touched(mount, [fromRel, toRel, ...along], author, `docs: ${fromRel} → ${toRel} verschoben (Kaveyl Wiki)`);
+    const paths = [fromRel, toRel];
+    // A save of this page that waits for a commit goes first – else it would bring the page back at its old place.
+    await this.locked(mount, fromRel, () => this.manager.touched(mount, paths, author, `docs: ${fromRel} → ${toRel} verschoben (Kaveyl Wiki)`, async () => {
+      await mkdir(dirname(dst), { recursive: true });
+      await this.assertNoPlainIntoEncrypted(mount, fromRel, mount, toRel, st.isDirectory());
+      // Checked again after the wait for a running commit, and in one go with the rename: it would replace a page
+      // someone put there meanwhile.
+      if (lstatSync(dst, { throwIfNoEntry: false })) throw new ConflictError(null, null);
+      if (!lstatSync(src, { throwIfNoEntry: false })) throw new NotFoundError(fromRel);
+      renameSync(src, dst);
+      renamed?.(fromRel, toRel);
+      if (st.isFile()) this.moved.set(`${mount.id}\0${fromRel}`, { to: toRel, at: Date.now() });
+      // An encrypted note into another folder: the server cannot rewrite the links inside its age block, so the files it
+      // lists (encrypted attachments) are copied to the same place next to it – the old ones stay for other notes.
+      if (st.isFile() && posix.dirname(fromRel) !== posix.dirname(toRel)) {
+        const raw = (await this.readRaw(mount, toRel)) ?? '';
+        if (isEncryptedNote(raw)) paths.push(...(await this.bringAlong(mount, fromRel, raw, mount, toRel, undefined, readable)).written);
+      }
+    }));
     // Rewrite links to the moved notes (and the moved notes' own relative links) right away,
     // so they land in the same commit batch (docs/PLAN.md §2.5).
     const moves: Move[] = [];
@@ -508,7 +556,10 @@ export class NoteService {
           const reached = now ? await target(now.path, false) : null;
           if (reached?.file === meant.file) continue;
           if (!(await isFile(meant.file))) continue;
-          edits.push({ start: l.start, end: l.end, text: formatLink(l.raw, src, meant.file, folderNote, before.anchor, meant.folder) });
+          const text = formatLink(l.raw, src, meant.file, folderNote, before.anchor, meant.folder);
+          // Inside an HTML attribute (`<a href="…">`, `<img src='…'>`) a quote in a file name would end it.
+          const inHtml = /["'=]/.test(raw[l.start - 1] ?? '');
+          edits.push({ start: l.start, end: l.end, text: inHtml ? text.replace(/["']/g, (c) => (c === '"' ? '%22' : '%27')) : text });
         }
         if (!edits.length) return;
         links += edits.length;
@@ -516,11 +567,14 @@ export class NoteService {
         if (opts.dryRun) return;
         let next = raw;
         for (const e of edits.sort((a, b) => b.start - a.start)) next = next.slice(0, e.start) + e.text + next.slice(e.end);
-        await atomicWrite(absPath(mount, this.dataPath, src), next);
+        await this.manager.inBatch(mount, author, async (join) => {
+          await atomicWrite(absPath(mount, this.dataPath, src), next);
+          join([src], opts.message);
+        });
       });
     }
     if (files.length && !opts.dryRun) {
-      await this.manager.touched(mount, files, author, opts.message);
+      await this.manager.reindex(mount, files, author);
       this.manager.announce(mount, files);
     }
     return { files, links };
@@ -615,27 +669,34 @@ export class NoteService {
     }
 
     rules.before(toRel);
-    for (const [s, t] of copies) {
-      const out = absPath(dst, this.dataPath, t);
-      await mkdir(dirname(out), { recursive: true });
-      await copyFile(absPath(src, this.dataPath, s), out, fsc.COPYFILE_EXCL);
-    }
-    await this.manager.touched(dst, [toRel, ...[...copies.values()].filter((t) => t !== toRel)], author, `docs: ${toRel} aus „${src.name}“ hierher verschoben (Kaveyl Wiki)`);
-    rules.placed();
-    for (const n of notes) await unlink(absPath(src, this.dataPath, n));
-    // The folder's settings went along. Files inside a moved folder (its images) go too, unless a note that stays
-    // links to them; files outside it and other files stay – notes elsewhere may still link to them.
-    for (const f of folderFiles) if (posix.basename(f) === '.kaveyl-wiki.yml') await unlink(absPath(src, this.dataPath, f));
-    if (st.isDirectory()) {
-      const gone = new Set(notes);
-      const stillLinked = new Set(this.indexer.allLinks(src.id).filter((l) => !gone.has(l.src)).map((l) => l.target));
-      for (const f of copies.keys()) {
-        if (gone.has(f) || !f.startsWith(fromRel + '/') || stillLinked.has(f)) continue;
-        await unlink(absPath(src, this.dataPath, f)).catch(() => undefined);
+    const placed: string[] = [];
+    await this.manager.touched(dst, placed, author, `docs: ${toRel} aus „${src.name}“ hierher verschoben (Kaveyl Wiki)`, async () => {
+      if (await lstat(absPath(dst, this.dataPath, toRel)).catch(() => null)) throw new ConflictError(null, null);
+      await this.assertNoPlainIntoEncrypted(src, fromRel, dst, toRel, st.isDirectory());
+      for (const [s, t] of copies) {
+        const out = absPath(dst, this.dataPath, t);
+        await mkdir(dirname(out), { recursive: true });
+        await copyFile(absPath(src, this.dataPath, s), out, fsc.COPYFILE_EXCL);
+        placed.push(t);
       }
-    }
-    if (st.isDirectory()) await removeEmptyDirs(srcAbs);
-    await this.manager.touched(src, [fromRel], author, `docs: ${fromRel} nach „${dst.name}“ verschoben (Kaveyl Wiki)`);
+      if (!placed.includes(toRel)) placed.push(toRel);
+    }, { partial: true });
+    rules.placed();
+    await this.manager.touched(src, [fromRel], author, `docs: ${fromRel} nach „${dst.name}“ verschoben (Kaveyl Wiki)`, async () => {
+      for (const n of notes) await unlink(absPath(src, this.dataPath, n));
+      // The folder's settings went along. Files inside a moved folder (its images) go too, unless a note that stays
+      // links to them; files outside it and other files stay – notes elsewhere may still link to them.
+      for (const f of folderFiles) if (posix.basename(f) === '.kaveyl-wiki.yml') await unlink(absPath(src, this.dataPath, f));
+      if (st.isDirectory()) {
+        const gone = new Set(notes);
+        const stillLinked = new Set(this.indexer.allLinks(src.id).filter((l) => !gone.has(l.src)).map((l) => l.target));
+        for (const f of copies.keys()) {
+          if (gone.has(f) || !f.startsWith(fromRel + '/') || stillLinked.has(f)) continue;
+          await unlink(absPath(src, this.dataPath, f)).catch(() => undefined);
+        }
+        await removeEmptyDirs(srcAbs);
+      }
+    }, { partial: true });
     this.manager.announce(src, notes);
     return { path: toRel, warnings };
   }
@@ -657,6 +718,17 @@ export class NoteService {
     author: Author,
     canRead: (rel: string) => boolean = () => true,
   ): Promise<{ path: string; warnings: string[] }> {
+    // The name may be taken while waiting for a running commit: then the next free one.
+    for (let tries = 1; ; tries++) {
+      try {
+        return await this.copyOnce(src, dst, from, toParent, author, canRead);
+      } catch (e) {
+        if (!(e instanceof ConflictError) || tries >= 5) throw e;
+      }
+    }
+  }
+
+  private async copyOnce(src: Mount, dst: Mount, from: string, toParent: string, author: Author, canRead: (rel: string) => boolean): Promise<{ path: string; warnings: string[] }> {
     this.assertWritable(dst);
     const fromRel = cleanRelPath(from);
     const parentRel = toParent ? cleanRelPath(toParent) : '';
@@ -727,20 +799,32 @@ export class NoteService {
       if (visible(s) && !dstVisible(t)) throw new ForbiddenError(`Der Filter der Ziel-Quelle würde „${t}“ ausblenden`);
     }
 
-    for (const [s, t] of copies) {
-      const out = absPath(dst, this.dataPath, t);
-      await mkdir(dirname(out), { recursive: true });
-      if (!visible(s)) {
-        await copyFile(absPath(src, this.dataPath, s), out, fsc.COPYFILE_EXCL);
-        continue;
+    const made: string[] = [];
+    await this.manager.touched(dst, made, author, `docs: ${toRel} kopiert (Kaveyl Wiki)`, async () => {
+      if (await lstat(absPath(dst, this.dataPath, toRel)).catch(() => null)) throw new ConflictError(null, null);
+      await this.assertNoPlainIntoEncrypted(src, fromRel, dst, toRel, st.isDirectory());
+      if (st.isDirectory()) {
+        await mkdir(dirname(absPath(dst, this.dataPath, toRel)), { recursive: true });
+        await mkdir(absPath(dst, this.dataPath, toRel)).catch((e: NodeJS.ErrnoException) => {
+          throw e.code === 'EEXIST' ? new ConflictError(null, null) : e; // someone copies there at this very moment
+        });
       }
-      // A note: fresh id (or none, when the target writes no metadata).
-      const raw = await readFile(absPath(src, this.dataPath, s), 'utf8');
-      const next = dst.options.writeMetadata ? setFrontmatterKeys(raw, { id: ulid() }) : setFrontmatterKeys(raw, { id: undefined });
-      await writeFile(out, next, { flag: 'wx' });
-    }
-    if (st.isDirectory()) await mkdir(absPath(dst, this.dataPath, toRel), { recursive: true });
-    await this.manager.touched(dst, [toRel, ...[...copies.values()].filter((t) => t !== toRel)], author, `docs: ${toRel} kopiert (Kaveyl Wiki)`);
+      for (const [s, t] of copies) {
+        const out = absPath(dst, this.dataPath, t);
+        await mkdir(dirname(out), { recursive: true });
+        if (!visible(s)) {
+          await copyFile(absPath(src, this.dataPath, s), out, fsc.COPYFILE_EXCL);
+          made.push(t);
+          continue;
+        }
+        // A note: fresh id (or none, when the target writes no metadata).
+        const raw = await readFile(absPath(src, this.dataPath, s), 'utf8');
+        const next = dst.options.writeMetadata ? setFrontmatterKeys(raw, { id: ulid() }) : setFrontmatterKeys(raw, { id: undefined });
+        await writeFile(out, next, { flag: 'wx' });
+        made.push(t);
+      }
+      if (!made.includes(toRel)) made.push(toRel);
+    }, { partial: true });
     // Relative links inside the copies: same mount → point at the same notes again (or at the
     // copied ones inside a copied folder); another mount → only links within the copy work.
     if (src.id === dst.id) {
@@ -772,14 +856,19 @@ export class NoteService {
     this.assertWritable(dst);
     const toRel = this.newNotePath(dst, to);
     const abs = absPath(dst, this.dataPath, toRel);
-    if (await lstat(abs).catch(() => null)) throw new ConflictError(null, null);
-    if (!isEncryptedNote(raw) && (await inEncryptedFolder(dst, this.dataPath, toRel))) {
-      throw new ForbiddenError('Ziel ist ein verschlüsselter Ordner – dort lässt sich keine unverschlüsselte Seite ablegen');
-    }
-    await mkdir(dirname(abs), { recursive: true });
-    await writeFile(abs, dst.options.writeMetadata ? setFrontmatterKeys(raw, { id: ulid() }) : setFrontmatterKeys(raw, { id: undefined }), { flag: 'wx' });
-    const along = await this.bringAlong(src, cleanRelPath(fromRel), raw, dst, toRel, missing, readable);
-    await this.manager.touched(dst, [toRel, ...along.written], author, message);
+    const along = await this.manager.inBatch(dst, author, async (join) => {
+      if (await lstat(abs).catch(() => null)) throw new ConflictError(null, null);
+      if (!isEncryptedNote(raw) && (await inEncryptedFolder(dst, this.dataPath, toRel))) {
+        throw new ForbiddenError('Ziel ist ein verschlüsselter Ordner – dort lässt sich keine unverschlüsselte Seite ablegen');
+      }
+      await mkdir(dirname(abs), { recursive: true });
+      await writeFile(abs, dst.options.writeMetadata ? setFrontmatterKeys(raw, { id: ulid() }) : setFrontmatterKeys(raw, { id: undefined }), { flag: 'wx' });
+      join([toRel], message);
+      const along = await this.bringAlong(src, cleanRelPath(fromRel), raw, dst, toRel, missing, readable);
+      join(along.written, message);
+      return along;
+    });
+    await this.manager.reindex(dst, [toRel, ...along.written], author);
     if (src?.id === dst.id) await this.repairLinks(dst, [{ from: cleanRelPath(fromRel), to: toRel }, ...along.moves], author, [], { onlyMoved: true });
     return { path: toRel, warnings: along.warnings };
   }
@@ -846,24 +935,25 @@ export class NoteService {
     this.assertWritable(mount);
     const written: string[] = [];
     const skipped: string[] = [];
-    for (const f of files) {
-      const rel = cleanRelPath(f.rel);
-      if (!rel) continue;
-      let data: Buffer | string = f.data;
-      if (/\.md$/i.test(rel)) {
-        const text = f.data.toString('utf8');
-        if (!isEncryptedNote(text) && (await inEncryptedFolder(mount, this.dataPath, rel))) {
-          skipped.push(rel);
-          continue;
+    await this.manager.touched(mount, written, author, message, async () => {
+      for (const f of files) {
+        const rel = cleanRelPath(f.rel);
+        if (!rel) continue;
+        let data: Buffer | string = f.data;
+        if (/\.md$/i.test(rel)) {
+          const text = f.data.toString('utf8');
+          if (!isEncryptedNote(text) && (await inEncryptedFolder(mount, this.dataPath, rel))) {
+            skipped.push(rel);
+            continue;
+          }
+          if (opts.freshIds && /^---\r?\n/.test(text)) data = mount.options.writeMetadata ? setFrontmatterKeys(text, { id: ulid() }) : setFrontmatterKeys(text, { id: undefined });
         }
-        if (opts.freshIds && /^---\r?\n/.test(text)) data = mount.options.writeMetadata ? setFrontmatterKeys(text, { id: ulid() }) : setFrontmatterKeys(text, { id: undefined });
+        const abs = absPath(mount, this.dataPath, rel);
+        await mkdir(dirname(abs), { recursive: true });
+        await atomicWrite(abs, data);
+        written.push(rel);
       }
-      const abs = absPath(mount, this.dataPath, rel);
-      await mkdir(dirname(abs), { recursive: true });
-      await atomicWrite(abs, data);
-      written.push(rel);
-    }
-    if (written.length) await this.manager.touched(mount, written, author, message);
+    }, { partial: true });
     return { written, skipped };
   }
 
@@ -969,56 +1059,60 @@ export class NoteService {
         if (!t || !visible(t)) throw new ForbiddenError(`Der Filter der Quelle würde „${t}“ ausblenden`);
       }
     }
-    // Plain notes never land in an encrypted folder – also not at their old place, if the folder was encrypted since.
-    const isNote = fileFilter(dst);
-    const gitCommit = id.startsWith('git:') ? id.slice('git:'.length) : '';
-    for (const f of files) {
-      const t = target(f);
-      if (!isNote(t) || !(await inEncryptedFolder(dst, this.dataPath, t))) continue;
-      const data = id.startsWith('folder:') ? await folderTrashFile(root, id.slice('folder:'.length), f) : gitCommit ? await fileAt(root, gitCommit, f, true) : null;
-      if (data !== null && !isEncryptedNote(data.toString())) {
-        throw new ForbiddenError(`„${t}“ läge unverschlüsselt in einem verschlüsselten Ordner – mit „Speichern als“ woanders wiederherstellen`);
+    const { restored, along } = await this.manager.inBatch(dst, author, async (join) => {
+      // Plain notes never land in an encrypted folder – also not at their old place, if the folder was encrypted since.
+      const isNote = fileFilter(dst);
+      const gitCommit = id.startsWith('git:') ? id.slice('git:'.length) : '';
+      for (const f of files) {
+        const t = target(f);
+        if (!isNote(t) || !(await inEncryptedFolder(dst, this.dataPath, t))) continue;
+        const data = id.startsWith('folder:') ? await folderTrashFile(root, id.slice('folder:'.length), f) : gitCommit ? await fileAt(root, gitCommit, f, true) : null;
+        if (data !== null && !isEncryptedNote(data.toString())) {
+          throw new ForbiddenError(`„${t}“ läge unverschlüsselt in einem verschlüsselten Ordner – mit „Speichern als“ woanders wiederherstellen`);
+        }
       }
-    }
-    let restored: string[];
-    if (id.startsWith('folder:')) {
-      const res = await restoreFromFolder(root, id.slice('folder:'.length), files, target, contentRoot(dst, this.dataPath));
-      if (res.conflicts.length) throw new ConflictError(null, null);
-      restored = res.restored;
-    } else {
-      const commit = id.startsWith('git:') ? id.slice('git:'.length) : '';
-      if (!commit) throw new NotFoundError(id);
-      const raws = await Promise.all(files.map(async (f) => [f, await fileAt(root, commit, f, true)] as const));
-      for (const [f] of raws) if (await lstat(absPath(dst, this.dataPath, target(f))).catch(() => null)) throw new ConflictError(null, null);
-      restored = [];
-      for (const [f, raw] of raws) {
-        if (raw === null) continue;
-        const abs = absPath(dst, this.dataPath, target(f));
-        await mkdir(dirname(abs), { recursive: true });
-        await writeFile(abs, raw, { flag: 'wx' });
-        restored.push(target(f));
-      }
-    }
-    if (!restored.length) throw new NotFoundError(id);
-    const along = { written: [] as string[], moves: [] as Move[], warnings: [] as string[] };
-    if (as !== undefined) {
-      for (const p of restored) {
-        const abs = absPath(dst, this.dataPath, p);
-        const raw = await readFile(abs, 'utf8').catch(() => null);
-        if (raw === null || isEncryptedNote(raw)) continue;
-        if (readFrontmatter(splitFrontmatter(raw).frontmatter).id !== undefined) await writeFile(abs, setFrontmatterKeys(raw, { id: ulid() }));
-      }
-      // One note under a new name: what it links to comes along (from before the deletion if gone).
-      if (files.length === 1 && restored.length === 1) {
-        const raw = await readFile(absPath(dst, this.dataPath, restored[0]!), 'utf8').catch(() => '');
+      let restored: string[];
+      if (id.startsWith('folder:')) {
+        const res = await restoreFromFolder(root, id.slice('folder:'.length), files, target, contentRoot(dst, this.dataPath));
+        if (res.conflicts.length) throw new ConflictError(null, null);
+        restored = res.restored;
+      } else {
         const commit = id.startsWith('git:') ? id.slice('git:'.length) : '';
-        const missing = commit ? (ref: string) => fileBytesAt(root, commit, ref, true) : undefined;
-        Object.assign(along, await this.bringAlong(mount, files[0]!, raw, dst, restored[0]!, missing, readable));
+        if (!commit) throw new NotFoundError(id);
+        const raws = await Promise.all(files.map(async (f) => [f, await fileAt(root, commit, f, true)] as const));
+        for (const [f] of raws) if (await lstat(absPath(dst, this.dataPath, target(f))).catch(() => null)) throw new ConflictError(null, null);
+        restored = [];
+        for (const [f, raw] of raws) {
+          if (raw === null) continue;
+          const abs = absPath(dst, this.dataPath, target(f));
+          await mkdir(dirname(abs), { recursive: true });
+          await writeFile(abs, raw, { flag: 'wx' });
+          restored.push(target(f));
+        }
       }
-    }
-    const what = as !== undefined ? `${files.join(', ')} als ${restored.join(', ')}` : restored.join(', ');
-    const from = dst.id !== mount.id ? ` aus „${mount.name}“` : '';
-    await this.manager.touched(dst, [...restored, ...along.written], author, `docs: ${what}${from} wiederhergestellt (Kaveyl Wiki)`);
+      if (!restored.length) throw new NotFoundError(id);
+      const along = { written: [] as string[], moves: [] as Move[], warnings: [] as string[] };
+      if (as !== undefined) {
+        for (const p of restored) {
+          const abs = absPath(dst, this.dataPath, p);
+          const raw = await readFile(abs, 'utf8').catch(() => null);
+          if (raw === null || isEncryptedNote(raw)) continue;
+          if (readFrontmatter(splitFrontmatter(raw).frontmatter).id !== undefined) await writeFile(abs, setFrontmatterKeys(raw, { id: ulid() }));
+        }
+        // One note under a new name: what it links to comes along (from before the deletion if gone).
+        if (files.length === 1 && restored.length === 1) {
+          const raw = await readFile(absPath(dst, this.dataPath, restored[0]!), 'utf8').catch(() => '');
+          const commit = id.startsWith('git:') ? id.slice('git:'.length) : '';
+          const missing = commit ? (ref: string) => fileBytesAt(root, commit, ref, true) : undefined;
+          Object.assign(along, await this.bringAlong(mount, files[0]!, raw, dst, restored[0]!, missing, readable));
+        }
+      }
+      const what = as !== undefined ? `${files.join(', ')} als ${restored.join(', ')}` : restored.join(', ');
+      const from = dst.id !== mount.id ? ` aus „${mount.name}“` : '';
+      join([...restored, ...along.written], `docs: ${what}${from} wiederhergestellt (Kaveyl Wiki)`);
+      return { restored, along };
+    });
+    await this.manager.reindex(dst, [...restored, ...along.written], author);
     if (as !== undefined && dst.id === mount.id) {
       const moves = files.map((f) => ({ from: f, to: target(f) })).filter((m) => m.from !== m.to && restored.includes(m.to));
       await this.repairLinks(dst, [...moves, ...along.moves], author, [], { onlyMoved: true });
@@ -1072,16 +1166,22 @@ export class NoteService {
       });
     }
     const gitTrash = (await this.trashMode(mount)) === 'git';
-    // The git trash only knows what is in the history: a note still waiting for its commit (e.g. created moments
-    // ago) goes in first, else it would be gone for good (owner 27.10.).
-    if (gitTrash && files.length) await this.manager.commitPendingNow(mount);
-    // An empty folder leaves nothing for the trash: it is simply removed.
-    if (files.length && !gitTrash) await moveToTrash(contentRoot(mount, this.dataPath), rel, st.isDirectory(), files, author.name);
-    else for (const f of files) await unlink(absPath(mount, this.dataPath, f));
-    if (st.isDirectory()) await removeEmptyDirs(abs);
-    await this.manager.touched(mount, [rel], author, `docs: ${rel} gelöscht (Kaveyl Wiki)`);
-    // …and the deletion is committed at once, so the trash shows it right away (not only after the commit pause).
-    if (gitTrash && files.length) await this.manager.commitPendingNow(mount);
+    const work = async () => {
+      if (!(await lstat(abs).catch(() => null))) throw new NotFoundError(rel); // someone else moved or deleted it first
+      // The git trash only knows what is in the history: a note still waiting for its commit (e.g. created moments
+      // ago) goes in first, else it would be gone for good (owner 27.10.).
+      if (gitTrash && files.length) await this.manager.commitPendingNow(mount);
+      await this.manager.touched(mount, [rel], author, `docs: ${rel} gelöscht (Kaveyl Wiki)`, async () => {
+        // An empty folder leaves nothing for the trash: it is simply removed.
+        if (files.length && !gitTrash) await moveToTrash(contentRoot(mount, this.dataPath), rel, st.isDirectory(), files, author.name);
+        else for (const f of files) await unlink(absPath(mount, this.dataPath, f));
+        if (st.isDirectory()) await removeEmptyDirs(abs);
+      }, { partial: true });
+      // …and the deletion is committed at once, so the trash shows it right away (not only after the commit pause).
+      if (gitTrash && files.length) await this.manager.commitPendingNow(mount);
+    };
+    // A save of this page that waits for a commit goes first – else it would bring the page back, or be missing from the trash.
+    await (st.isFile() ? this.locked(mount, rel, work) : work());
     // Whoever has one of them open learns it at once (team test 23.10.), not only when saving.
     this.manager.announce(mount, files);
   }
@@ -1185,7 +1285,7 @@ export async function localReferences(raw: string, notePath: string): Promise<st
     for (const href of listedAttachments(raw) ?? []) add(href);
     return [...out];
   }
-  // Markdown links, images, definitions and `<img src>` (resized images) – parsed in the worker; for a note too large or
+  // Markdown links, images, definitions, `<img src>` (resized images) and files in other HTML tags – parsed in the worker; for a note too large or
   // too nested for it (sec-006) its file addresses found without the parser, so what it shows is never left behind.
   for (const href of (await markdown.links(raw))?.map((l) => l.href) ?? fileReferences(raw)) add(href);
   return [...out];

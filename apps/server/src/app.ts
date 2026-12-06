@@ -293,6 +293,18 @@ export async function buildApp(
     eventHooks.moved(mountId, from, to, toMountId);
   };
   /**
+   * For a move within a source, at the moment it is renamed: its rules move at once (a second move must find them at the
+   * new place, sec-008 0.2.21), and until the function returned is called (index up to date, links repaired) they hold at
+   * the old place too. Nobody reads it in between.
+   */
+  const rulesMoving = (mountId: string, from: string, to: string): (() => void) => {
+    const ends = [acl.places.moving(mountId, from, to), aiRules.places.moving(mountId, from, to)];
+    rulesMoved(mountId, from, to);
+    return () => {
+      for (const end of ends) end();
+    };
+  };
+  /**
    * Rules (ACL, AI) of a move to another source, taken before it starts (sec2-012…015). Nothing at the old place goes
    * before the move succeeded, so neither the copies nor the originals are ever open:
    * - `before` (after the checks, before the first copy): folder rules are copied; note rules – they follow note ids,
@@ -305,8 +317,21 @@ export async function buildApp(
    */
   const rulesAcross = (mountId: string, from: string) => {
     const inside = (p: string) => p === from || p.startsWith(`${from}/`);
-    const aclNotes = acl.rules(mountId).filter((r) => r.target === 'note' && !r.orphan && inside(r.path));
-    const aiNotes = aiRules.rules(mountId).filter((r) => r.target === 'note' && !r.orphan && inside(r.path));
+    const there = (p: string) => {
+      const mount = manager.get(mountId);
+      return !!mount && existsSync(absPath(mount, config.dataPath, p));
+    };
+    // Also a note that just moved here and is not indexed yet – but not a new note at the name of one that moved away.
+    const noteRules = <R extends { id: string; target: string; path: string; orphan?: boolean }>(stored: R[], placed: R[]) => {
+      const known = new Map(stored.map((r) => [r.id, r]));
+      return placed.filter((r) => {
+        if (r.target !== 'note' || r.orphan || !inside(r.path)) return false;
+        const own = known.get(r.id);
+        return !own || own.path === r.path || (there(r.path) && (own.orphan || !there(own.path)));
+      });
+    };
+    const aclNotes = noteRules(acl.rules(mountId), acl.places.of(mountId));
+    const aiNotes = noteRules(aiRules.rules(mountId), aiRules.places.of(mountId));
     let target = '';
     let targetPath = '';
     let copies: { store: 'acl' | 'ai'; id: string; at: string }[] = [];
@@ -331,8 +356,10 @@ export async function buildApp(
       }
     };
     const done = () => {
-      for (const r of aclNotes) acl.removeRule(r.id);
-      for (const r of aiNotes) aiRules.remove(r.id);
+      // Only what really went: the rule of a note that lives elsewhere in this source by now stays.
+      const gone = (rules: { id: string; path: string; orphan?: boolean }[], id: string) => rules.some((r) => r.id === id && (r.orphan || inside(r.path)));
+      for (const r of aclNotes) if (gone(acl.rules(mountId), r.id)) acl.removeRule(r.id);
+      for (const r of aiNotes) if (gone(aiRules.rules(mountId), r.id)) aiRules.remove(r.id);
       follows.moved(mountId, from, targetPath, target);
       eventHooks.moved(mountId, from, targetPath, target);
       const mount = manager.get(mountId);
@@ -817,7 +844,7 @@ export async function buildApp(
   const ops = createOps({
     editingNow: (mountId, path) => presence.list(mountId, path).filter((u) => u.editing),
     changes,
-    rulesMoved,
+    rulesMoving,
     rulesAcross,
     db,
     manager,
@@ -902,7 +929,7 @@ export async function buildApp(
     access,
     canRead,
     accessAll,
-    rulesMoved,
+    rulesMoving,
     rulesAcross,
     mountVisible,
     visibleMount,
@@ -1012,7 +1039,7 @@ export async function buildApp(
     levelIn,
     accessAll,
     author,
-    rulesMoved,
+    rulesMoving,
     audit: (req, action, message, detail) => audit(req, action, message, { detail }),
   });
   registerBackups(server, {

@@ -252,16 +252,19 @@ function RowActions({
   allOpen: boolean;
   /** [open everything, close everything]. */
   toggleLabels: [string, string];
-  onToggleAll: () => void;
+  /** null: nothing below to open (a folder with only its own page). */
+  onToggleAll: (() => void) | null;
   onNew: ((type: 'file' | 'dir') => void) | null;
   touch: boolean;
 }) {
   const [menu, setMenu] = useState(false);
   return (
     <span className={cx('items-center group-hover:flex', menu ? 'flex' : 'hidden', touch && '[@media(hover:none)]:flex')} onClick={(e) => e.stopPropagation()}>
-      <IconButton label={allOpen ? toggleLabels[1] : toggleLabels[0]} onClick={onToggleAll}>
-        {allOpen ? <ChevronsDownUp className="h-3.5 w-3.5" /> : <ChevronsUpDown className="h-3.5 w-3.5" />}
-      </IconButton>
+      {onToggleAll && (
+        <IconButton label={allOpen ? toggleLabels[1] : toggleLabels[0]} onClick={onToggleAll}>
+          {allOpen ? <ChevronsDownUp className="h-3.5 w-3.5" /> : <ChevronsUpDown className="h-3.5 w-3.5" />}
+        </IconButton>
+      )}
       {onNew && (
         <DM.Root open={menu} onOpenChange={setMenu}>
           <DM.Trigger asChild>
@@ -647,7 +650,10 @@ interface ChildIndex {
 function Node({ mount, entry, depth, index }: { mount: Mount; entry: Entry; depth: number; index: ChildIndex }) {
   const key = nodeKey(mount.id, entry.path);
   const isDir = entry.kind === 'dir';
-  const expanded = useWorkspace((s) => !!s.expanded[key]);
+  // A folder with nothing in it but its own page (owner 06.12.): still a folder by icon and menu, but nothing to open – no
+  // arrow, and as quiet as a page. Every folder starts like this, it gets both with its first page.
+  const leaf = isDir && !index.map.get(entry.path)?.length;
+  const expanded = useWorkspace((s) => !!s.expanded[key]) && !leaf;
   const watchData = useWatches().data;
   const { toggle, openNote, select } = useWorkspace.getState();
   const openAction = useActions((s) => s.open);
@@ -696,7 +702,7 @@ function Node({ mount, entry, depth, index }: { mount: Mount; entry: Entry; dept
     if (e.shiftKey) return m.range(mount.id, visibleRows(mount.id), entry.path, openRow()?.path);
     if (e.ctrlKey || e.metaKey || (m.picking && m.mountId === mount.id)) return m.toggle(mount.id, item(), openRow());
     if (m.items.length) m.clear();
-    if (isDir) toggle(key, folderNote ? true : undefined);
+    if (isDir && !leaf) toggle(key, folderNote ? true : undefined);
     open(false);
   };
   const onAuxClick = (e: MouseEvent) => {
@@ -743,7 +749,7 @@ function Node({ mount, entry, depth, index }: { mount: Mount; entry: Entry; dept
             data-node={key}
             role="treeitem"
             aria-level={depth + 1}
-            aria-expanded={isDir ? expanded : undefined}
+            aria-expanded={isDir && !leaf ? expanded : undefined}
             aria-selected={selected}
             data-mount-of={mount.id}
             data-path={entry.path}
@@ -756,13 +762,13 @@ function Node({ mount, entry, depth, index }: { mount: Mount; entry: Entry; dept
             className={cx(
               // Concept A of the redesign: folders of the first level 28 px, deeper folders 26 px, notes 25 px.
               'group flex cursor-default select-none items-center gap-1 rounded-xl pl-1 pr-1',
-              isDir ? (depth === 1 ? 'tree-l1 min-h-[28px] font-semibold' : 'min-h-[26px] text-tree font-semibold') : 'min-h-[25px] text-tree font-[450]',
+              isDir && !leaf ? (depth === 1 ? 'tree-l1 min-h-[28px] font-semibold' : 'min-h-[26px] text-tree font-semibold') : 'min-h-[25px] text-tree font-[450]',
               FOCUS_RING,
               marked
                 ? 'bg-accent-soft text-fg ring-1 ring-inset ring-accent/40'
                 : selected
                   ? 'bg-accent-soft font-semibold text-accent'
-                  : cx(onPath ? 'text-accent' : isDir ? 'text-fg' : 'text-fg-muted', 'hover:bg-hover', !onPath && 'hover:text-fg'),
+                  : cx(onPath ? 'text-accent' : isDir && !leaf ? 'text-fg' : 'text-fg-muted', 'hover:bg-hover', !onPath && 'hover:text-fg'),
               cut && 'opacity-50',
             )}
             draggable={!ro}
@@ -793,7 +799,7 @@ function Node({ mount, entry, depth, index }: { mount: Mount; entry: Entry; dept
             onAuxClick={onAuxClick}
             onMouseDown={(e) => e.button === 1 && e.preventDefault()}
           >
-            {isDir && (
+            {isDir && !leaf && (
               <span
                 className="flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-active"
                 onClick={(e) => {
@@ -818,7 +824,7 @@ function Node({ mount, entry, depth, index }: { mount: Mount; entry: Entry; dept
               <RowActions
                 allOpen={allOpen}
                 toggleLabels={[t('Alles darunter aufklappen'), t('Alles darunter zuklappen')]}
-                onToggleAll={() => toggleAll(allOpen)}
+                onToggleAll={leaf ? null : () => toggleAll(allOpen)}
                 onNew={ro ? null : (type) => openAction({ kind: 'create', mountId: mount.id, parent: entry.path, type })}
                 touch={selected}
               />
