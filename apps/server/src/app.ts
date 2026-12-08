@@ -845,6 +845,11 @@ export async function buildApp(
     editingNow: (mountId, path) => presence.list(mountId, path).filter((u) => u.editing),
     changes,
     rulesMoving,
+    hasFolderRule: (mountId, folder) => [...acl.places.of(mountId), ...aiRules.places.of(mountId)].some((r) => r.target === 'folder' && r.path === folder),
+    becamePage: (mountId, folder, page) => {
+      follows.becamePage(mountId, folder, page);
+      eventHooks.becamePage(mountId, folder, page);
+    },
     rulesAcross,
     db,
     manager,

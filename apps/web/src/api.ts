@@ -1058,6 +1058,9 @@ export const api = {
   saveTemplate: (mountId: string, from: string, title: string) => request<{ name: string; title: string }>('POST', `/api/templates/${mountId}`, { from, title }),
   moveNote: (mountId: string, from: string, to: string, toMountId?: string) =>
     request<{ mountId: string; path: string; warnings: string[] }>('POST', `/api/notes/${mountId}/move`, { from, to, toMountId }),
+  /** A folder with one page in it becomes that page; `removed`: the folder's own blank page, now in the trash; `cleared`: no page is left in it. */
+  folderToPage: (mountId: string, folder: string) =>
+    request<{ mountId: string; from: string; path: string; removed: string | null; cleared: boolean }>('POST', `/api/notes/${mountId}/to-page`, { folder }),
   copyNote: (mountId: string, from: string, toParent: string, toMountId?: string) =>
     request<{ mountId: string; path: string; warnings: string[] }>('POST', `/api/notes/${mountId}/copy`, { from, toParent, toMountId }),
   order: (mountId: string) => request<Record<string, string[]>>('GET', `/api/order/${mountId}`),

@@ -104,3 +104,17 @@ describe('present (design-008)', () => {
     expect(present([O], ['o'], () => undefined)).toEqual([O]);
   });
 });
+
+it('a folder that became a page: its favorite is that page, once', () => {
+  const own = { mountId: 'm', path: 'Haus/index.md', title: 'Haus' };
+  const page = { mountId: 'm', path: 'Regal.md', title: 'Regal' };
+  const elsewhere = { mountId: 'n', path: 'Haus', title: 'Haus' };
+  const plain = { mountId: 'm', path: 'Haus', title: 'Haus', dir: true };
+  usePersonal.setState({ favorites: [plain], recent: [] });
+  usePersonal.getState().becamePage('m', ['Haus'], 'Regal.md');
+  expect(usePersonal.getState().favorites[0]!.dir).toBeUndefined();
+  usePersonal.setState({ favorites: [own, A, elsewhere], recent: [page, own, B] });
+  usePersonal.getState().becamePage('m', ['Haus', 'Haus/index.md'], 'Regal.md');
+  expect(usePersonal.getState().favorites.map((r) => `${r.mountId}:${r.path}`)).toEqual(['m:Regal.md', 'm:a.md', 'n:Haus']);
+  expect(usePersonal.getState().recent.map((r) => r.path)).toEqual(['Regal.md', 'b.md']);
+});

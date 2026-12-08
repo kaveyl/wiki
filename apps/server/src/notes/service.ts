@@ -9,6 +9,7 @@ import { copyFile, constants as fsc, lstat, mkdir, readFile, rename, rm, rmdir, 
 import { dirname, join, posix } from 'node:path';
 import {
   formatLink,
+  isBlankPage,
   noteCandidates,
   noteMeta,
   readFrontmatter,
@@ -35,7 +36,7 @@ import { sha1, walk, type Indexer } from '../index/indexer.js';
 import { fileReferences } from '../markdown/fileRefs.js';
 import { markdown } from '../markdown/pool.js';
 import type { MountManager } from '../mounts/manager.js';
-import { absPath, cleanRelPath, contentRoot, fileFilter, PathError, throughSymlink, type Mount } from '../mounts/model.js';
+import { absPath, cleanRelPath, contentRoot, fileFilter, isIgnoredSegment, PathError, throughSymlink, type Mount } from '../mounts/model.js';
 import { deletedNotes, fileAt, fileBytesAt, fileHistory, repoPrefix, textDiff, type Version } from '../git/history.js';
 import { folderItems, folderTrashFile, gitItems, moveToTrash, purgeFolderItem, purgeFolderTrash, restoreFromFolder, restoreTargets, TRASH_DIR, type TrashItem } from './trash.js';
 import { dirSize } from '../cleanup.js';
@@ -438,8 +439,9 @@ export class NoteService {
   /**
    * Renames or moves a note or folder within the mount. Returns the new path. `readable` limits the files that come along;
    * `renamed` runs at the very moment it is at its new place – folder rules must follow before anyone can read it there.
+   * `alias`: a page that goes for good with this move (see `pageOfFolder`); links to it lead to the moved page then.
    */
-  async move(mount: Mount, from: string, to: string, author: Author, readable?: (ref: string) => boolean, renamed?: (from: string, to: string) => void): Promise<string> {
+  async move(mount: Mount, from: string, to: string, author: Author, readable?: (ref: string) => boolean, renamed?: (from: string, to: string) => void, alias?: string | null): Promise<string> {
     this.assertWritable(mount);
     const fromRel = cleanRelPath(from);
     const toRel = cleanRelPath(to);
@@ -483,9 +485,67 @@ export class NoteService {
     const now = Date.now();
     for (const [k, v] of this.moved) if (now - v.at > FOLLOW_MOVE_MS) this.moved.delete(k);
     for (const m of moves) this.moved.set(`${mount.id}\0${m.from}`, { to: m.to, at: now });
-    await this.repairLinks(mount, moves, author, st.isDirectory() ? [{ from: fromRel, to: toRel }] : []);
+    // The alias first: the moved page's own links are read from where that page was (the last one to a target counts).
+    await this.repairLinks(mount, alias ? [{ from: alias, to: toRel }, ...moves] : moves, author, st.isDirectory() ? [{ from: fromRel, to: toRel }] : []);
     await renameInOrder(this.manager, this.dataPath, mount, fromRel, toRel, author).catch(() => undefined);
     return toRel;
+  }
+
+  /**
+   * „In Seite umwandeln“ (owner 07.12.): the one page of a folder and where it goes – next to the folder, its own page
+   * under the folder's name. A page of the folder itself that is still blank does not count, it goes to the trash
+   * (`blank`). Every page on disk counts, also one the index does not know yet.
+   */
+  async pageOfFolder(mount: Mount, folder: string): Promise<{ from: string; to: string; blank: string | null }> {
+    this.assertWritable(mount);
+    const rel = cleanRelPath(folder);
+    if (!rel) throw new PathError('Ungültiger Pfad');
+    const abs = absPath(mount, this.dataPath, rel);
+    if (!(await lstat(abs).catch(() => null))?.isDirectory()) throw new NotFoundError(rel);
+    const visible = fileFilter(mount);
+    const pages: string[] = [];
+    await walk(abs, rel, (f) => {
+      if (visible(f)) pages.push(f);
+    });
+    const own = `${rel}/${mount.options.folderNote}`;
+    const others = pages.filter((p) => p !== own);
+    const hasOwn = others.length < pages.length;
+    const from = others[0] ?? own;
+    const oneOnly =
+      pages.length > 0 && others.length <= 1 && posix.dirname(from) === rel && (from === own || !hasOwn || isBlankPage((await this.readRaw(mount, own)) ?? ''));
+    if (!oneOnly) throw new ForbiddenError('Umwandeln geht nur, wenn im Ordner genau eine Seite liegt');
+    const parent = posix.dirname(rel) === '.' ? '' : posix.dirname(rel);
+    const name = from === own ? `${posix.basename(rel)}.md` : posix.basename(from);
+    if (parent && name.toLowerCase() === mount.options.folderNote.toLowerCase()) throw new PathError('Unter diesem Namen würde sie die eigene Seite des Ordners darüber');
+    const inside = (dir: string) => inEncryptedFolder(mount, this.dataPath, dir ? `${dir}/x.md` : 'x.md');
+    if ((await inside(rel)) && !(await inside(parent))) throw new ForbiddenError('Der Ordner ist verschlüsselt – hebe zuerst seine Verschlüsselung auf');
+    return { from, to: parent ? `${parent}/${name}` : name, blank: hasOwn && from !== own ? own : null };
+  }
+
+  /**
+   * After the page of `pageOfFolder` moved to `to`: the blank page goes to the trash (`gone`), the page takes the folder's
+   * place – unless a page is left in it (`cleared` false). A blank page that cannot be deleted just stays: the page has
+   * moved already.
+   */
+  async clearFolder(mount: Mount, folder: string, to: string, blank: string | null, author: Author, failed: (e: unknown) => void): Promise<{ gone: boolean; cleared: boolean }> {
+    const rel = cleanRelPath(folder);
+    // Someone wrote into it meanwhile: it stays, and so does the folder. Asked once saves that wait for it are through.
+    const there = !!blank && (await this.readRaw(mount, blank)) !== null;
+    const gone =
+      there &&
+      (await this.delete(mount, blank, author, isBlankPage).catch((e: unknown) => {
+        failed(e);
+        return false;
+      }));
+    const abs = absPath(mount, this.dataPath, rel);
+    await removeEmptyDirs(abs);
+    const visible = fileFilter(mount);
+    let cleared = true;
+    await walk(abs, rel, (f) => {
+      if (visible(f)) cleared = false;
+    });
+    if (cleared) await renameInOrder(this.manager, this.dataPath, mount, rel, to, author).catch(() => undefined);
+    return { gone, cleared };
   }
 
   /**
@@ -1146,9 +1206,9 @@ export class NoteService {
   /**
    * Deletes a note, or the notes inside a folder, into the trash (AD-025). Only visible
    * Markdown files are removed; other files (code, assets) stay, so deleting a folder in a
-   * code repo never removes code.
+   * code repo never removes code. `onlyIf` (a single page): asked about its text once saves waiting for it are through; returns whether it went.
    */
-  async delete(mount: Mount, path: string, author: Author): Promise<void> {
+  async delete(mount: Mount, path: string, author: Author, onlyIf?: (raw: string) => boolean): Promise<boolean> {
     this.assertWritable(mount);
     const rel = cleanRelPath(path);
     if (!rel) throw new PathError('Mount-Wurzel kann nicht gelöscht werden');
@@ -1171,6 +1231,7 @@ export class NoteService {
       // The git trash only knows what is in the history: a note still waiting for its commit (e.g. created moments
       // ago) goes in first, else it would be gone for good (owner 27.10.).
       if (gitTrash && files.length) await this.manager.commitPendingNow(mount);
+      if (onlyIf && !onlyIf((await this.readRaw(mount, rel)) ?? '')) return false;
       await this.manager.touched(mount, [rel], author, `docs: ${rel} gelöscht (Kaveyl Wiki)`, async () => {
         // An empty folder leaves nothing for the trash: it is simply removed.
         if (files.length && !gitTrash) await moveToTrash(contentRoot(mount, this.dataPath), rel, st.isDirectory(), files, author.name);
@@ -1179,11 +1240,13 @@ export class NoteService {
       }, { partial: true });
       // …and the deletion is committed at once, so the trash shows it right away (not only after the commit pause).
       if (gitTrash && files.length) await this.manager.commitPendingNow(mount);
+      return true;
     };
     // A save of this page that waits for a commit goes first – else it would bring the page back, or be missing from the trash.
-    await (st.isFile() ? this.locked(mount, rel, work) : work());
+    const gone = await (st.isFile() ? this.locked(mount, rel, work) : work());
     // Whoever has one of them open learns it at once (team test 23.10.), not only when saving.
-    this.manager.announce(mount, files);
+    if (gone) this.manager.announce(mount, files);
+    return gone;
   }
 
   /** Saves of one file run one after the other: the hash check and the write must not interleave. */
@@ -1245,12 +1308,13 @@ export async function atomicWrite(abs: string, content: string | Uint8Array) {
   }
 }
 
+/** What lies in hidden folders is none of the app's business: an empty `.git/refs` is part of a repository (diff check 0.2.22). */
 async function removeEmptyDirs(abs: string): Promise<boolean> {
   const items = await readdir(abs, { withFileTypes: true }).catch(() => null);
   if (!items) return false;
   let empty = true;
   for (const item of items) {
-    if (item.isDirectory() && !item.isSymbolicLink()) {
+    if (item.isDirectory() && !item.isSymbolicLink() && !isIgnoredSegment(item.name)) {
       if (!(await removeEmptyDirs(join(abs, item.name)))) empty = false;
     } else {
       empty = false;

@@ -145,6 +145,83 @@ test('manual order: sources by drag & drop and menu, notes up/down, back to alph
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
+test('dragging in a tree longer than the window: it scrolls along at its lower and upper edge (owner 08.12.)', async () => {
+  const size = page.viewportSize()!;
+  const box = page.locator('[data-tree-scroll]');
+  const top = () => box.evaluate((el) => el.scrollTop);
+  mkdirSync(join(NOTES, 'zz-ziel'));
+  writeFileSync(join(NOTES, 'zz-ziel/index.md'), '# Ziel\n');
+  for (const name of ['zieh-mich', 'zieh-auch']) writeFileSync(join(NOTES, `${name}.md`), '# Zieh\n');
+  await waitIndexed(page, 'Projektwiki', ['zz-ziel/index.md', 'zieh-mich.md', 'zieh-auch.md']);
+  for (const name of ['zz-ziel', 'zieh-mich', 'zieh-auch']) await expect(tree().getByText(name, { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: size.width, height: 600 });
+  try {
+    await box.evaluate((el) => (el.scrollTop = 0));
+    expect(await box.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(40);
+    const area = (await box.boundingBox())!;
+    const row = (await tree().locator('[data-node][draggable="true"]').first().boundingBox())!;
+    const from = { x: row.x + 60, y: row.y + row.height / 2 };
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 4, from.y + 10, { steps: 4 });
+    await page.mouse.move(from.x, area.y + area.height / 2, { steps: 4 });
+    await page.waitForTimeout(300);
+    expect(await top()).toBe(0);
+    // A real browser repeats dragover while the pointer rests; here every move is one.
+    const until = async (y: number, done: (top: number) => boolean) => {
+      let dx = 0;
+      await expect.poll(async () => { await page.mouse.move(from.x + (dx = 1 - dx), y); return done(await top()); }).toBe(true);
+    };
+    // Measured away from the last 20 px: there Chromium scrolls by itself.
+    const end = await box.evaluate((el) => el.scrollHeight - el.clientHeight);
+    await until(area.y + area.height - 28, (t) => t >= end - 1);
+    await until(area.y + 28, (t) => t === 0);
+    // Beyond the tree (the account row below it, the search above) it scrolls as well.
+    await until(area.y + area.height + 12, (t) => t >= end - 1);
+    await until(area.y - 12, (t) => t === 0);
+    // Dropped where it came from: nothing moves.
+    await page.mouse.move(from.x, from.y, { steps: 3 });
+    await page.mouse.up();
+
+    // Onto a folder further down.
+    const line = (name: string) => tree().locator('[data-node]').filter({ has: page.getByText(name, { exact: true }) });
+    await line('zieh-mich').scrollIntoViewIfNeeded();
+    const src = (await line('zieh-mich').boundingBox())!;
+    await page.mouse.move(src.x + 60, src.y + src.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(src.x + 64, src.y + src.height / 2 + 8, { steps: 4 });
+    await page.mouse.move(src.x + 60, area.y + area.height / 2, { steps: 3 });
+    await line('zz-ziel').evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    const dest = (await line('zz-ziel').boundingBox())!;
+    await page.mouse.move(dest.x + 60, dest.y + dest.height / 2, { steps: 3 });
+    await expect(line('zz-ziel')).toHaveAttribute('data-drop', 'into');
+    await page.mouse.up();
+    await expect.poll(() => existsSync(join(NOTES, 'zz-ziel/zieh-mich.md'))).toBe(true);
+
+    // Let go while the tree still moves: without another dragover the drop goes to the folder marked last, wherever its row
+    // has got to (diff check 0.2.23). Events made by hand – the test browser always sends that dragover.
+    await line('zz-ziel').evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    const target = (await line('zz-ziel').elementHandle())!;
+    await line('zieh-auch').evaluate((row, { target, box }) => {
+      const dataTransfer = new DataTransfer();
+      const r = target.getBoundingClientRect();
+      const at = { bubbles: true, cancelable: true, dataTransfer, clientX: r.left + 60, clientY: r.top + r.height / 2 };
+      row.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer }));
+      target.dispatchEvent(new DragEvent('dragover', at));
+      box.scrollTop -= 9;
+      target.dispatchEvent(new DragEvent('drop', at));
+      row.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer }));
+    }, { target, box: (await box.elementHandle())! });
+    await expect.poll(() => existsSync(join(NOTES, 'zz-ziel/zieh-auch.md'))).toBe(true);
+  } finally {
+    await page.mouse.up();
+    rmSync(join(NOTES, 'zz-ziel'), { recursive: true, force: true });
+    for (const name of ['zieh-mich', 'zieh-auch']) rmSync(join(NOTES, `${name}.md`), { force: true });
+    await page.setViewportSize(size);
+  }
+  for (const name of ['zz-ziel', 'zieh-mich', 'zieh-auch']) await expect(tree().getByText(name, { exact: true })).toBeHidden({ timeout: 15_000 });
+});
+
 test('icons: all Lucide symbols by category and search, uploaded custom icons', async () => {
   await openNote('kolibri');
   const iconButton = page.getByRole('button', { name: 'Icon der Seite' }).filter({ visible: true });
@@ -280,8 +357,11 @@ test('copy, cut and paste notes in the tree (menu and Ctrl+C/V), also into anoth
   // Done when the app shows the moved note at its new place (it opens „Archiv“ for that) – not
   // only when the file is there; the next test starts by closing everything. The request also rewrites links and
   // queues the commits: under load it answers after the file is gone, so wait as long as for the file above.
+  // For a moment both trees can list it (each reloads on its own): the new row first, then that it is the only one.
+  const archivId = await tree().locator('[data-mount]', { hasText: 'Archiv' }).getAttribute('data-mount');
+  expect(archivId).toBeTruthy();
+  await expect(tree().locator(`[data-node="${archivId}:trilium (Kopie).md"]`)).toBeVisible({ timeout: 15_000 });
   await expect(tree().locator('[data-node$=":trilium (Kopie).md"]')).toHaveCount(1, { timeout: 15_000 });
-  await expect(tree().locator('[data-node$=":trilium (Kopie).md"]')).toBeVisible();
   // The row can show up before the answer (the tree reloads on the file event); the app opens „Archiv“
   // with the answer, together with this message – later it would reopen the tree the next test closes.
   await expect(page.getByText('Verschoben nach Archiv', { exact: true }).first()).toBeVisible({ timeout: 15_000 });
@@ -422,6 +502,68 @@ test('trash: a deleted folder comes back from the sidebar trash; emptying asks f
   await expect(dialog).toContainText('Der Papierkorb ist leer.');
   await expect.poll(() => readdirSync(join(NOTES, '.kaveyl-wiki/trash')).filter((f) => f !== '.gitignore')).toEqual([]);
   await page.keyboard.press('Escape');
+});
+
+test('„In Seite umwandeln“: a folder with one page becomes that page (owner 07.12.)', async () => {
+  const dirs = ['umw-allein', 'umw-leer', 'umw-text'];
+  const pages = ['umw-allein.md', 'umw-kind.md'];
+  const clean = () => {
+    for (const p of [...dirs, ...pages]) rmSync(join(NOTES, p), { recursive: true, force: true });
+  };
+  clean();
+  for (const d of dirs) mkdirSync(join(NOTES, d));
+  writeFileSync(join(NOTES, 'umw-allein/index.md'), '# Allein\n\nNur diese Seite.\n');
+  writeFileSync(join(NOTES, 'umw-leer/index.md'), '# umw-leer\n');
+  writeFileSync(join(NOTES, 'umw-leer/umw-kind.md'), '# Kind\n\nDas Kind.\n');
+  writeFileSync(join(NOTES, 'umw-text/index.md'), '# umw-text\n\nHier steht etwas.\n');
+  writeFileSync(join(NOTES, 'umw-text/zwei.md'), '# Zwei\n');
+  const row = (path: string) => tree().locator(`[data-node][data-path="${path}"]`).first();
+  const item = page.getByRole('menuitem', { name: 'In Seite umwandeln', exact: true });
+  try {
+    await waitIndexed(page, 'Projektwiki', ['umw-allein/index.md', 'umw-leer/index.md', 'umw-leer/umw-kind.md', 'umw-text/zwei.md']);
+    // Not at a page, and not at a folder with text on its own page next to another one.
+    await row('umw-text').click({ button: 'right' });
+    await expect(page.getByRole('menuitem', { name: 'Ordner löschen', exact: true })).toBeVisible();
+    await page.waitForTimeout(800); // it looks into the folder's own page first
+    await expect(item).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    // Only its own page: the open tab follows, the page has the folder's name.
+    await row('umw-allein').click();
+    await expect(page.locator('[data-tab="umw-allein/index.md"]')).toHaveCount(1);
+    await row('umw-allein').click({ button: 'right' });
+    await item.click();
+    await expect(page.getByText('„umw-allein“ ist jetzt eine Seite')).toBeVisible();
+    await expect(row('umw-allein.md')).toHaveAttribute('data-dir', '0');
+    await expect(row('umw-allein')).toHaveCount(0);
+    await expect(page.locator('[data-tab="umw-allein.md"]')).toHaveCount(1);
+    await expect(page.locator('.prose-note').filter({ visible: true })).toContainText('Nur diese Seite.');
+    expect(existsSync(join(NOTES, 'umw-allein'))).toBe(false);
+
+    // One page next to the blank page every new folder starts with.
+    await row('umw-leer').click({ button: 'right' });
+    await item.click();
+    await expect(row('umw-kind.md')).toBeVisible();
+    await expect(row('umw-leer')).toHaveCount(0);
+    expect(read('umw-kind.md')).toContain('Das Kind.');
+    expect(existsSync(join(NOTES, 'umw-leer'))).toBe(false);
+
+    // A page has no such entry.
+    await row('umw-kind.md').click({ button: 'right' });
+    await expect(page.getByRole('menuitem', { name: 'Löschen', exact: true })).toBeVisible();
+    await expect(item).toHaveCount(0);
+    await page.keyboard.press('Escape');
+  } finally {
+    // Through the app, so that its tabs and the tree go along.
+    for (const p of pages) {
+      const tab = page.locator(`[data-tab="${p}"]`).first();
+      if (await tab.count()) await tab.click({ button: 'middle' });
+    }
+    clean();
+    rmSync(join(NOTES, '.kaveyl-wiki/trash'), { recursive: true, force: true });
+    await expect(row('umw-text')).toHaveCount(0, { timeout: 45_000 });
+    await expect(row('umw-kind.md')).toHaveCount(0, { timeout: 45_000 });
+  }
 });
 
 test('dialogs: a click beside closes nothing, Esc only the top one, "Zurück" to Settings, unsaved input asks, focus returns', async () => {

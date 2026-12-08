@@ -462,7 +462,7 @@ export function Shell({ user }: { user: User }) {
             </div>
           )}
           </div>
-          <div {...viewTabs.panel} className="min-h-0 flex-1 overflow-y-auto pb-2 pl-2 pr-0.5 [scrollbar-gutter:stable]">
+          <div {...viewTabs.panel} data-tree-scroll className="min-h-0 flex-1 overflow-y-auto pb-2 pl-2 pr-0.5 [scrollbar-gutter:stable]">
             <NewForYouSection mounts={mountList} />
             {view === 'recent' && <RecentSection mounts={mountList} />}
             {view === 'ai' && <AiRulesSection mounts={mountList} />}

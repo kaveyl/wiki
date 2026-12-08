@@ -215,6 +215,13 @@ export class Follows {
     for (const userId of new Set(rows.map((r) => r.user_id))) this.deps.emit(userId);
   }
 
+  /** A followed folder is a page now („In Seite umwandeln“): followed as one, so that the rules of the page count (sec-001, 0.2.22). */
+  becamePage(mountId: string, folder: string, page: string): void {
+    const users = this.db.prepare('SELECT user_id FROM watches WHERE mount_id = ? AND path = ?').all(mountId, folder) as { user_id: string }[];
+    this.db.prepare('UPDATE OR REPLACE watches SET path = ?, is_dir = 0 WHERE mount_id = ? AND path = ?').run(page, mountId, folder);
+    for (const u of users) this.deps.emit(u.user_id);
+  }
+
   /** A source was removed: what was followed there, its dots and the messages waiting about it go (code-001). */
   mountRemoved(mountId: string): void {
     const users = (this.db.prepare('SELECT user_id FROM watches WHERE mount_id = ? UNION SELECT user_id FROM unread WHERE mount_id = ?').all(mountId, mountId) as { user_id: string }[]).map((r) => r.user_id);

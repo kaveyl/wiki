@@ -48,6 +48,11 @@ export default {
   'Keine Berechtigung, Rechte zu verwalten': 'No permission to manage permissions',
   'Nur Leserecht': 'Read access only',
   'Der Ordner enthält Seiten, auf die du keine Schreibrechte hast': 'The folder contains pages you have no write access to',
+  'Umwandeln geht nur, wenn im Ordner genau eine Seite liegt': 'Only a folder with exactly one page in it can be turned into a page',
+  'Unter diesem Namen würde sie die eigene Seite des Ordners darüber': 'With this name it would become the own page of the folder above',
+  'Der Ordner ist verschlüsselt – hebe zuerst seine Verschlüsselung auf': 'The folder is encrypted – remove its encryption first',
+  'Der Ordner hat eigene Berechtigungen oder eine eigene KI-Freigabe, die für die Seite nicht mehr gelten würden – entferne sie zuerst':
+    'The folder has its own permissions or AI access rule, which would no longer apply to the page – remove them first',
   'Setup bereits abgeschlossen': 'Setup already completed',
   'Zu viele Versuche – bitte eine Minute warten': 'Too many attempts – please wait a minute',
   'Ersteinrichtung: falscher Einrichtungscode': 'Initial setup: wrong setup code',

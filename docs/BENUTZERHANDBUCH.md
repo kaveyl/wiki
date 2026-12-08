@@ -305,6 +305,7 @@ Ganz oben steht eine Leiste mit fünf Kacheln für das Häufigste, darunter folg
 | Aus Backup wiederherstellen … | die [Sicherungen](#sicherungen) der Quelle, beim Öffnen ist diese Stelle ausgewählt (Admins) |
 | Favorit (Kachel) | Zu Favoriten / Aus Favoriten entfernen – die Chips oben in der Seitenleiste |
 | Icon ändern … | Symbol, Emoji oder eigenes Icon |
+| In Seite umwandeln | nur an Ordnern mit genau einer Seite: aus dem Ordner wird [diese Seite](#ordner-in-seite-umwandeln) |
 | Ordner verschlüsseln … / Ordner fertig verschlüsseln … / Verschlüsselung aufheben … | [Verschlüsselung](#verschlüsselte-seiten-und-ordner) |
 | Berechtigungen … | [Rechte](#berechtigungen) für diesen Ordner bzw. diese Seite |
 | Teilen ▸ Per Mail versenden … | nur an Seiten: die Seite als Datei an eine beliebige Adresse ([Per Mail versenden](#per-mail-versenden)); ausgegraut ohne E-Mail-Versand und bei verschlüsselten Seiten |
@@ -1053,6 +1054,18 @@ Alles per **Rechtsklick** im Baum (oder im Seiten-Menü „…“):
   dem Löschen auch über **Wiederherstellen** in der Meldung „„Name“ ist im Papierkorb“. Die
   Tastatur steht danach auf der nächsten Zeile im Baum.
 
+### Ordner in Seite umwandeln
+
+Liegt in einem Ordner nur eine einzige Seite, macht **Rechtsklick → „In Seite umwandeln“** daraus diese Seite. Sie rückt an
+die Stelle des Ordners. War sie die eigene Seite des Ordners, bekommt sie seinen Namen; eine Seite darin behält ihren.
+Links darauf werden angepasst, Bilder und Anhänge bleiben, wo sie sind, und funktionieren weiter.
+
+Bei Ordnern mit mehreren Seiten oder mit Unterordnern, in denen Seiten liegen, fehlt der Eintrag. Eine Ausnahme ist die
+eigene Seite, mit der jeder neue Ordner beginnt: Steht darin nichts oder nur die Überschrift, zählt sie nicht mit und kommt
+beim Umwandeln in den [Papierkorb](#versionen-und-papierkorb). Hat der Ordner eigene [Berechtigungen](#berechtigungen) oder
+eine eigene [KI-Freigabe](#ki-freigaben), lehnt Kaveyl Wiki das Umwandeln ab, weil sie für die Seite nicht mehr gelten
+würden. Einen verschlüsselten Ordner musst du zuerst entschlüsseln.
+
 ### Mehrere markieren
 
 Wie im Datei-Explorer: **Strg+Klick** (am Mac Cmd+Klick) markiert eine Seite oder einen Ordner und noch einen; die
@@ -1139,6 +1152,7 @@ als normaler Text.
 - Eine Seite oder einen Ordner **auf einen Ordner** ziehen verschiebt sie dorthin (Links werden
   repariert, wie beim Umbenennen). Auf den Namen einer Quelle ziehen = oberste Ebene. Seiten
   lassen sich auch in eine **andere Quelle** ziehen (sie wird dort angelegt und hier gelöscht).
+  Liegt das Ziel weiter oben oder unten: an den Rand des Baums ziehen, er scrollt mit.
 - **Zwischen** zwei Einträge ziehen (Linie über/unter dem Eintrag) legt die **Reihenfolge**
   fest. Sie wird in `.kaveyl-wiki.yml` des Ordners gespeichert (`order:`) und ist damit für alle
   gleich; nicht aufgeführte Einträge folgen alphabetisch.

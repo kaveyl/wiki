@@ -301,6 +301,7 @@ At the very top a bar with five tiles holds the most used actions, the other ent
 | Restore from backup … | the [backups](#sicherungen) of the source, with this place selected when it opens (admins) |
 | Favourite (tile) | Add to Favourites / Remove from Favourites – the chips at the top of the sidebar |
 | Change icon … | icon, emoji or custom icon |
+| Turn into a page | only at folders with exactly one page: the folder becomes [that page](#ordner-in-seite-umwandeln) |
 | Encrypt folder … / Finish encrypting folder … / Remove encryption … | [Encryption](#verschlüsselte-seiten-und-ordner) |
 | Permissions … | [Permissions](#berechtigungen) for this folder or this page |
 | Share ▸ Send by e-mail … | pages only: the page as a file to any address ([Send by e-mail](#per-mail-versenden)); greyed out without e-mail sending and for encrypted pages |
@@ -1041,6 +1042,18 @@ Everything by **right-click** in the tree (or in the page menu “…”):
   deleting also via **Restore** in the message ““Name” is in the trash”. The
   keyboard focus then moves to the next line in the tree.
 
+### Turn a folder into a page {#ordner-in-seite-umwandeln}
+
+If a folder holds just one page, **right-click → “Turn into a page”** makes it that page. The page takes the folder's
+place. If it was the folder's own page, it gets the folder's name; a page inside keeps its own. Links to it are updated,
+images and attachments stay where they are and keep working.
+
+Folders with several pages, or with subfolders that hold pages, do not have this entry. The one exception is the own page
+every new folder starts with: as long as it is empty or has only its heading, it does not count and goes to the
+[trash](#versionen-und-papierkorb). If the folder has its own [permissions](#berechtigungen) or its own
+[AI access rule](#ki-freigaben), Kaveyl Wiki refuses, because they would no longer apply to the page. An encrypted folder has
+to be decrypted first.
+
 ### Mark several {#mehrere-markieren}
 
 As in a file explorer: **Ctrl+click** (Cmd+click on a Mac) marks a page or folder and one more; the row that is open
@@ -1125,6 +1138,7 @@ the old server – the import report names every page concerned. Slides (`type: 
 - Dragging a page or a folder **onto a folder** moves it there (links are
   repaired, as when renaming). Dragging onto the name of a source = top level. Pages
   can also be dragged into **another source** (the page is created there and deleted here).
+  If the target is further up or down: drag to the edge of the tree, it scrolls along.
 - Dragging **between** two entries (line above/below the entry) sets the **order**.
   It is stored in the folder's `.kaveyl-wiki.yml` (`order:`) and is therefore the same for everyone;
   entries not listed follow alphabetically.

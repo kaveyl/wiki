@@ -22,6 +22,8 @@ interface Personal {
   /** Keeps references valid after a move/rename or delete. */
   moved(mountId: string, from: string, to: string, toMountId?: string): void;
   removed(mountId: string, path: string): void;
+  /** These paths (a folder, its own page) are the one page now. */
+  becamePage(mountId: string, paths: string[], page: string): void;
   /** The workspace closes (signing out): pending writes and retries end here. */
   stop(): void;
 }
@@ -160,6 +162,14 @@ export const usePersonal = create<Personal>((set, get) => {
       const fix = (r: NoteRef): NoteRef =>
         r.mountId !== mountId ? r : r.path === from || r.path.startsWith(from + '/') ? { ...r, mountId: toMountId ?? mountId, path: to + r.path.slice(from.length) } : r;
       set({ favorites: get().favorites.map(fix), recent: get().recent.map(fix) });
+      persist();
+    },
+    becamePage(mountId, paths, page) {
+      const fix = (refs: NoteRef[]) => {
+        const now = refs.map((r) => (r.mountId === mountId && paths.includes(r.path) ? { ...r, path: page, dir: undefined } : r));
+        return now.filter((r, i) => now.findIndex((x) => same(x, r.mountId, r.path)) === i);
+      };
+      set({ favorites: fix(get().favorites), recent: fix(get().recent) });
       persist();
     },
     removed(mountId, path) {

@@ -3,6 +3,32 @@
 What each release changes for people who run Kaveyl Wiki. The newest release is at the top; notes under
 “Upgrade notes” need attention before updating. Installation and updating: `INSTALLATION.md`.
 
+## 0.2.23 (Beta) – 2026-12-08
+
+The sidebar tree scrolls along while you drag. On GitHub this release also brings what 0.2.22 changed.
+
+### Upgrade notes
+- Replace the image and restart. No database change.
+
+### Added
+- **Sidebar tree** (from 0.2.22): right-click a folder with exactly one page in it → **Turn into a page**. The page takes
+  the folder's place, links to it are updated.
+
+### Fixed
+- **Sidebar tree:** dragging a page, folder or source to the upper or lower edge of a long tree scrolls it.
+
+## 0.2.22 (Beta) – 2026-12-07
+
+A folder that is really just one page can become that page.
+
+### Upgrade notes
+- Replace the image and restart. No database change.
+
+### Added
+- **Sidebar tree:** right-click a folder with exactly one page in it → **Turn into a page**. The page takes the folder's
+  place, links to it are updated. A folder's own page that is still empty (or has only its heading) does not count and goes
+  to the trash. A folder with its own permissions or AI access rule is refused, as the page would lose them.
+
 ## 0.2.21 (Beta) – 2026-12-06
 
 The check and its nightly message only report what is really new, and changes made at the same time keep their author.

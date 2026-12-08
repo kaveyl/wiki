@@ -37,6 +37,10 @@ export interface OpsDeps {
   audit(req: FastifyRequest, action: string, message: string, mount: Mount): void;
   /** Folder rules (ACL, AI release) follow a moved folder. */
   rulesMoving(mountId: string, from: string, to: string): () => void;
+  /** The folder itself has rules of its own (rights, AI release) – they hold for what is inside only as long as it is. */
+  hasFolderRule(mountId: string, folder: string): boolean;
+  /** A folder is a page now: so is what people follow and webhooks listen to there. */
+  becamePage(mountId: string, folder: string, page: string): void;
   /** Rules of a move to another source: `before` the first copy, `placed` once indexed, `done` after success (sec2-012…015). */
   rulesAcross(mountId: string, from: string): { before(toMountId: string, to: string): void; placed(): void; done(): void; failed(): Promise<void> };
   /** Stores a file in `assets/` next to a note (same rules as an upload in the app: size setting, blocked types, encryption). */
@@ -329,6 +333,26 @@ export function createOps(d: OpsDeps) {
         .finally(() => moved?.());
       done(req, via, 'moved', `Verschoben: ${from} → ${path}`, mount);
       return { sourceId: mount.id, path, warnings: [] as string[] };
+    },
+
+    /** A folder with one page in it becomes that page (owner 07.12.). */
+    async toPage(req: FastifyRequest, via: Via, sourceId: string, folder: string) {
+      const rel = cleanRelPath(folder);
+      const mount = d.accessAll(req, sourceId, rel, 'write');
+      d.access(req, mount.id, parentOf(rel), 'write', true);
+      // Outside the folder its rules no longer protect the page: never open it on the quiet.
+      if (d.hasFolderRule(mount.id, rel))
+        throw new ForbiddenError('Der Ordner hat eigene Berechtigungen oder eine eigene KI-Freigabe, die für die Seite nicht mehr gelten würden – entferne sie zuerst');
+      const { from, to, blank } = await d.notes.pageOfFolder(mount, rel);
+      let moved: (() => void) | undefined;
+      const path = await d.notes
+        .move(mount, from, to, d.author(req), (ref) => d.canRead(req, mount.id, ref), (f, t) => (moved = d.rulesMoving(mount.id, f, t)), blank)
+        .finally(() => moved?.());
+      done(req, via, 'moved', `Verschoben: ${from} → ${path}`, mount);
+      const { gone, cleared } = await d.notes.clearFolder(mount, rel, path, blank, d.author(req), (e) => req.log.warn({ err: e }, 'folder to page: its blank page stays'));
+      if (gone) done(req, via, 'note-deleted', `Gelöscht: ${blank}`, mount);
+      if (cleared) d.becamePage(mount.id, rel, path);
+      return { sourceId: mount.id, from, path, removed: gone ? blank : null, cleared };
     },
 
     async copy(req: FastifyRequest, via: Via, sourceId: string, from: string, toParent: string, toSourceId?: string) {

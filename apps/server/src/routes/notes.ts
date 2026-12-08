@@ -248,6 +248,12 @@ export function registerNoteRoutes(server: FastifyInstance, ctx: AppContext) {
     return { mountId: sourceId, ...moved };
   });
 
+  /** A folder with one page in it becomes that page. */
+  server.post<{ Params: { mountId: string }; Body: { folder: string } }>('/api/notes/:mountId/to-page', async (req) => {
+    const { sourceId, ...res } = await ops.toPage(req, 'app', req.params.mountId, String(req.body.folder ?? ''));
+    return { mountId: sourceId, ...res };
+  });
+
   /** Copies a note or folder into `toParent` (of `toMountId`, default the same source). */
   server.post<{ Params: { mountId: string }; Body: { from: string; toParent?: string; toMountId?: string } }>('/api/notes/:mountId/copy', async (req) => {
     const { sourceId, ...copied } = await ops.copy(req, 'app', req.params.mountId, String(req.body.from ?? ''), String(req.body.toParent ?? ''), req.body.toMountId || undefined);

@@ -150,6 +150,11 @@ export class EventHooks {
     }
   }
 
+  /** The folder a webhook listens to is a page now („In Seite umwandeln“). */
+  becamePage(mountId: string, folder: string, page: string): void {
+    this.db.prepare('UPDATE event_hooks SET path = ? WHERE mount_id = ? AND path = ?').run(page, mountId, folder);
+  }
+
   /** A source was removed: a webhook only for it would never deliver again – it is switched off and reported (code-001). */
   mountRemoved(mountId: string): void {
     for (const h of this.list()) {

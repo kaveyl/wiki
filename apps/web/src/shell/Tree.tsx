@@ -66,11 +66,14 @@ import { rowItem, useMarked, visibleRows, type MarkedItem } from './marked';
 import { importMarkdown } from './importing';
 import { IconGlyph, isEmoji } from '../editor/icons';
 import { usePersonal } from '../personal';
+import { saveAllUnsaved, useUnsaved } from '../unsaved';
 import { copyWithToast } from '../clipboard';
+import { isBlankPage } from '@kaveyl-wiki/core';
 import { fullPath, noteName, noteNameIn } from '../names';
 import { canPaste, clip, pasteInto, useNoteClipboard } from './noteClipboard';
 import { downloadExport } from '../editor/exporting';
 import { openSettings } from './settingsNav';
+import { scrollWhileDragging } from './dragScroll';
 import { TREE_KEYS, isMenuKey, openContextMenu, rove, treeItems, treeMove, treeRow } from './treeKeys';
 import { WatchMark, unreadIn, useWatches, watchOf } from './Watch';
 
@@ -92,6 +95,21 @@ function zoneOf(row: HTMLElement, clientY: number, isDir: boolean): Zone {
   const y = (clientY - r.top) / r.height;
   if (isDir) return y < 0.25 ? 'before' : y > 0.75 ? 'after' : 'into';
   return y < 0.5 ? 'before' : 'after';
+}
+
+/**
+ * What the last dragover marked. A drop takes this and does not measure again: browsers send it to the row of the last
+ * dragover, which may have scrolled on since – measured now, „into the folder“ would become „below it“.
+ */
+let lastOver: { row: HTMLElement; zone: Zone } | null = null;
+
+const markZone = (row: HTMLElement, clientY: number, isDir: boolean): Zone => (lastOver = { row, zone: zoneOf(row, clientY, isDir) }).zone;
+
+/** The zone to drop into; once per drop. */
+function markedZone(row: HTMLElement, clientY: number, isDir: boolean): Zone {
+  const zone = lastOver?.row === row ? lastOver.zone : zoneOf(row, clientY, isDir);
+  lastOver = null;
+  return zone;
 }
 
 function canDrop(src: DragSource, mount: Mount, target: { path: string; parent: string; access?: Entry['access'] } | null, zone: Zone): boolean {
@@ -190,6 +208,63 @@ function FinishEncryption({ qc, mount, folder }: { qc: QueryClient; mount: Mount
   return (
     <ContextItem icon={<Lock />} onSelect={() => void cryptFolder(qc, mount, folder, true)}>
       {t('Ordner fertig verschlüsseln ({n} offen) …', { n: left.data })}
+    </ContextItem>
+  );
+}
+
+/** The folder becomes the one page in it (owner 07.12.): the page moves next to it, the folder is gone. */
+async function turnIntoPage(qc: QueryClient, mount: Mount, folder: string) {
+  try {
+    // Text still on its way into the folder's own page counts, too.
+    await saveAllUnsaved();
+    const res = await api.folderToPage(mount.id, folder);
+    const { moved, removed, revealInTree } = useWorkspace.getState();
+    moved(mount.id, res.from, res.path);
+    // The folder as a favorite (kept under its own page, if it has one) is the page now.
+    if (res.cleared) usePersonal.getState().becamePage(mount.id, [folder, ...(res.removed ? [res.removed] : [])], res.path);
+    // Someone typed into the blank page meanwhile: its tab stays and offers to keep the text.
+    const typed = Object.values(useUnsaved.getState().notes).includes(`${mount.id}:${res.removed}`);
+    if (res.removed && !typed) removed(mount.id, res.removed);
+    await Promise.all([qc.invalidateQueries({ queryKey: ['tree', mount.id] }), qc.invalidateQueries({ queryKey: ['order', mount.id] })]);
+    void qc.invalidateQueries({ queryKey: ['trash', mount.id] });
+    revealInTree(mount.id, res.path);
+    const name = noteNameIn(mount.id, res.path);
+    if (res.cleared) toast({ kind: 'ok', title: t('„{name}“ ist jetzt eine Seite', { name }) });
+    else toast({ kind: 'warn', title: t('„{name}“ liegt jetzt neben dem Ordner', { name }), text: t('Der Ordner bleibt, weil darin noch eine Seite liegt.') });
+  } catch (e) {
+    toast({
+      kind: 'error',
+      title: t('Umwandeln nicht möglich'),
+      text: e instanceof ApiError && e.status === 409 ? t('Daneben gibt es schon eine Seite mit diesem Namen.') : errorText(e),
+    });
+    void qc.invalidateQueries({ queryKey: ['tree', mount.id] });
+  }
+}
+
+/**
+ * Only at a folder with exactly one page in it. Its own page does not count next to another one as long as it is blank –
+ * every folder made in the app starts with one; that takes a look into it.
+ */
+function ToPageItem({ qc, mount, folder, all }: { qc: QueryClient; mount: Mount; folder: string; all: Entry[] }) {
+  const inside = all.filter((e) => e.path.startsWith(`${folder}/`));
+  const own = `${folder}/${mount.options.folderNote}`;
+  // The page goes into the folder above: that must be writable, too.
+  const parent = folder.includes('/') ? folder.slice(0, folder.lastIndexOf('/')) : '';
+  const above = parent ? all.find((e) => e.path === parent)?.access : mount.access;
+  const fits = above !== 'read' && above !== 'none' && inside.every((e) => e.kind === 'file') && (inside.length === 1 || (inside.length === 2 && inside.some((e) => e.path === own)));
+  const look = fits && inside.length === 2;
+  const page = useQuery({ queryKey: ['blank-page', mount.id, own], queryFn: async () => isBlankPage((await api.note(mount.id, own)).raw), enabled: look, staleTime: 0, gcTime: 0 });
+  // It comes late then and moves the entries below: a click meant for one of them must not turn the folder (code-006).
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (!page.data) return;
+    const timer = setTimeout(() => setSettled(true), 500);
+    return () => clearTimeout(timer);
+  }, [page.data]);
+  if (!fits || (look && !page.data)) return null;
+  return (
+    <ContextItem icon={<FileText />} disabled={look && !settled} onSelect={() => void turnIntoPage(qc, mount, folder)}>
+      {t('In Seite umwandeln')}
     </ContextItem>
   );
 }
@@ -446,6 +521,7 @@ export function MountTree({ mount, onEditMount, mountIds, canReorder }: { mount:
             draggable={canReorder}
             onDragStart={(e) => {
               draggingMount = mount.id;
+              scrollWhileDragging(e.currentTarget);
               e.dataTransfer.effectAllowed = 'move';
               e.dataTransfer.setData('text/plain', mount.name);
             }}
@@ -455,7 +531,7 @@ export function MountTree({ mount, onEditMount, mountIds, canReorder }: { mount:
                 if (draggingMount === mount.id) return;
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'move';
-                return setMountDrop(zoneOf(e.currentTarget, e.clientY, false) as 'before' | 'after');
+                return setMountDrop(markZone(e.currentTarget, e.clientY, false) as 'before' | 'after');
               }
               if (!dragging || !canDrop(dragging, mount, null, 'into')) return;
               e.preventDefault();
@@ -472,7 +548,7 @@ export function MountTree({ mount, onEditMount, mountIds, canReorder }: { mount:
               if (draggingMount) {
                 const src = draggingMount;
                 draggingMount = null;
-                if (src !== mount.id) void reorderMounts(qc, moveId(mountIds, src, mount.id, zoneOf(e.currentTarget, e.clientY, false) as 'before' | 'after'));
+                if (src !== mount.id) void reorderMounts(qc, moveId(mountIds, src, mount.id, markedZone(e.currentTarget, e.clientY, false) as 'before' | 'after'));
                 return;
               }
               void dropOn(qc, mount, null, 'into', children.map.get('') ?? []);
@@ -774,13 +850,14 @@ function Node({ mount, entry, depth, index }: { mount: Mount; entry: Entry; dept
             draggable={!ro}
             onDragStart={(e) => {
               dragging = { mountId: mount.id, path: entry.path, parent: entry.parent, name: entry.name, isDir };
+              scrollWhileDragging(e.currentTarget);
               e.dataTransfer.effectAllowed = 'move';
               e.dataTransfer.setData('text/plain', entry.path);
             }}
             onDragEnd={() => (dragging = null)}
             onDragOver={(e) => {
               if (!dragging) return;
-              const zone = zoneOf(e.currentTarget, e.clientY, isDir);
+              const zone = markZone(e.currentTarget, e.clientY, isDir);
               if (!canDrop(dragging, mount, entry, zone)) return setDrop(null);
               e.preventDefault();
               e.dataTransfer.dropEffect = 'move';
@@ -790,8 +867,8 @@ function Node({ mount, entry, depth, index }: { mount: Mount; entry: Entry; dept
             onDrop={(e) => {
               e.preventDefault();
               setDrop(null);
-              // From the drop position itself: the state of the last dragover may not be rendered yet.
-              const zone = zoneOf(e.currentTarget, e.clientY, isDir);
+              // Not from the state: that of the last dragover may not be rendered yet.
+              const zone = markedZone(e.currentTarget, e.clientY, isDir);
               if (dragging && canDrop(dragging, mount, entry, zone)) void dropOn(qc, mount, entry, zone, index.map.get(entry.parent) ?? []);
             }}
             data-drop={drop ?? undefined}
@@ -1022,6 +1099,7 @@ function Node({ mount, entry, depth, index }: { mount: Mount; entry: Entry; dept
               {t('Icon ändern …')}
             </ContextItem>
           )}
+          {isDir && !ro && !index.encrypted.has(entry.path) && <ToPageItem qc={qc} mount={mount} folder={entry.path} all={index.all} />}
           <ContextItem icon={<Eye />} onSelect={() => openAction({ kind: 'watch', mountId: mount.id, path: entry.path, isDir, title })}>
             {watchOf(watchData, mount.id, entry.path) ? t('Beobachten ändern …') : t('Beobachten …')}
           </ContextItem>
