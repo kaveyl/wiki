@@ -3,6 +3,20 @@
 What each release changes for people who run Kaveyl Wiki. The newest release is at the top; notes under
 “Upgrade notes” need attention before updating. Installation and updating: `INSTALLATION.md`.
 
+## 0.2.24 (Beta) – 2026-12-14
+
+Security update: the image is rebuilt with current security fixes. Nothing changes in how Kaveyl Wiki works.
+
+### Upgrade notes
+- Replace the image and restart. No database change.
+
+### Security
+- **Node.js 24.24.0** (security release of 2026-12-07, before 24.23.0).
+- **Samba client libraries** (`smbclient`, used for backups to SMB shares) updated to Debian's fixed version
+  `2:4.22.11+dfsg-0+deb13u2`.
+- **css-what 8.1.0** (GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff). It came with the HTML import but
+  was never used there: Kaveyl Wiki does not evaluate CSS selectors from imported content.
+
 ## 0.2.23 (Beta) – 2026-12-08
 
 The sidebar tree scrolls along while you drag. On GitHub this release also brings what 0.2.22 changed.

@@ -2,7 +2,7 @@
 # Multi-stage build: install + build web and server, then a small runtime with git and only
 # the native modules the server bundle keeps external (better-sqlite3, @parcel/watcher).
 
-FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS build
+FROM node:24-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7 AS build
 WORKDIR /src
 COPY package.json package-lock.json ./
 COPY packages/core/package.json packages/core/
@@ -28,7 +28,7 @@ COPY scripts/runtime-lock.mjs scripts/
 RUN npm run build \
  && node scripts/runtime-lock.mjs /src/runtime better-sqlite3 @parcel/watcher
 
-FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS runtime
+FROM node:24-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7 AS runtime
 ARG KAVEYL_WIKI_VERSION=dev
 ARG BUILD_DATE=
 # No source URL on purpose: the image may be passed on (AD-043).
