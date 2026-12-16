@@ -1,6 +1,6 @@
 {
   "name": "kaveyl-wiki",
-  "version": "0.2.24",
+  "version": "0.2.25",
   "stage": "beta",
   "private": true,
   "license": "AGPL-3.0-only",
@@ -24,7 +24,7 @@
     "@playwright/test": "^1.63.0",
     "@types/node": "^24.19.2",
     "esbuild": "^0.28.2",
-    "oxlint": "1.89.0",
+    "oxlint": "1.97.0",
     "typescript": "^7.0.2",
     "vitest": "^5.0.3"
   },
@@ -40,11 +40,9 @@
     "@excalidraw/mermaid-to-excalidraw": {
       "nanoid": "^5.1.16"
     },
-    "@fastify/static": {
-      "glob": "^14.0.7"
-    },
     "css-select": {
       "css-what": "^8.1.0"
-    }
+    },
+    "prosemirror-view": "1.42.8"
   }
 }

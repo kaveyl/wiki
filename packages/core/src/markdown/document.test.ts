@@ -156,7 +156,17 @@ describe('loadMarkdown/saveMarkdown', () => {
     expect(blockToMarkdown(p([{ type: 'text', text: 'E-Mail- ', marks: [{ type: 'bold' }] }, { type: 'text', text: 'Bundled' }]))).toBe('**E-Mail-** Bundled');
     expect(blockToMarkdown(p([{ type: 'text', text: 'a' }, { type: 'text', text: ' kursiv ', marks: [{ type: 'italic' }] }, { type: 'text', text: 'b' }]))).toBe('a *kursiv* b');
     expect(blockToMarkdown(p([{ type: 'text', text: 'a' }, { type: 'text', text: ' ', marks: [{ type: 'bold' }] }, { type: 'text', text: 'b' }]))).toBe('a b');
-    expect(blockToMarkdown(p([{ type: 'text', text: 'fett ', marks: [{ type: 'bold' }] }, { type: 'text', text: 'und kursiv ', marks: [{ type: 'bold' }, { type: 'italic' }] }, { type: 'text', text: 'x' }]))).toBe('**fett *und kursiv*** x');
+    // Italic at the end of bold: mdast-util-to-markdown ≥ 2.2.x writes the inner mark with `_` instead of `***`
+    // (same meaning in CommonMark). Read back, it must give the same marks again.
+    const nested = p([{ type: 'text', text: 'fett ', marks: [{ type: 'bold' }] }, { type: 'text', text: 'und kursiv ', marks: [{ type: 'bold' }, { type: 'italic' }] }, { type: 'text', text: 'x' }]);
+    const nestedMd = blockToMarkdown(nested);
+    expect(nestedMd).toBe('**fett _und kursiv_** x');
+    expect(loadMarkdown(nestedMd).doc.content?.[0]).toEqual(p([{ type: 'text', text: 'fett ', marks: [{ type: 'bold' }] }, { type: 'text', text: 'und kursiv', marks: [{ type: 'bold' }, { type: 'italic' }] }, { type: 'text', text: ' x' }]));
+    // The same at the start of bold.
+    const atStart = p([{ type: 'text', text: 'kursiv', marks: [{ type: 'bold' }, { type: 'italic' }] }, { type: 'text', text: ' fett', marks: [{ type: 'bold' }] }]);
+    const atStartMd = blockToMarkdown(atStart);
+    expect(atStartMd).toBe('**_kursiv_ fett**');
+    expect(loadMarkdown(atStartMd).doc.content?.[0]).toEqual(atStart);
   });
 
   it('ignores empty paragraphs added by the editor (no blank-line diff)', () => {

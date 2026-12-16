@@ -69,6 +69,29 @@
         "dependencies",
         "major"
       ]
+    },
+    {
+      "description": "@types/node follows the Node major of the Dockerfile (24); it moves only together with Node itself.",
+      "matchPackageNames": [
+        "@types/node"
+      ],
+      "allowedVersions": "<25"
+    },
+    {
+      "description": "prosemirror-view is held at 1.42.x by an override until the caret handling in apps/web/src/editor/caret.ts works with >= 1.43.",
+      "matchPackageNames": [
+        "prosemirror-view"
+      ],
+      "allowedVersions": "<1.43"
+    },
+    {
+      "description": "Our own release images: the version in deploy/docker-compose.yml is set by each release, not by Renovate.",
+      "matchPackageNames": [
+        "ghcr.io/kaveyl/wiki",
+        "kaveyl-wiki",
+        "/\\/releases\\/kaveyl-wiki$/"
+      ],
+      "enabled": false
     }
   ]
 }

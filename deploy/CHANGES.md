@@ -3,6 +3,26 @@
 What each release changes for people who run Kaveyl Wiki. The newest release is at the top; notes under
 “Upgrade notes” need attention before updating. Installation and updating: `INSTALLATION.md`.
 
+## 0.2.25 (Beta) – 2026-12-16
+
+Maintenance and security update: libraries brought up to date. Nothing changes in how Kaveyl Wiki works.
+
+### Upgrade notes
+- Replace the image and restart. No database change.
+
+### Security
+- **nodemailer 10.6.7** (GHSA-2rr7-3r8j-j22f, GHSA-7j7x-qp4q-rwj3: certain unusual recipient addresses could be delivered
+  to a different mailbox or domain than an address check reads). Both need spaces, comments or angle brackets in the
+  address. Kaveyl Wiki rejects such addresses for accounts, invitations and sending pages by mail; only an
+  administrator's own test mail is sent as typed. We found no way to exploit this through Kaveyl Wiki.
+
+### Changed
+- Updated libraries, among them the editor (TipTap 3.35), the web server (Fastify 5.12.9, `@fastify/static` 11) and
+  the database driver (`better-sqlite3` 13.2.0).
+- Italic text at the very start or end of bold text is now written with underscores (`**bold _italic_**` instead of
+  `**bold *italic***`) when such a paragraph is edited. Both mean the same in Markdown; paragraphs you do not edit stay
+  as they are.
+
 ## 0.2.24 (Beta) – 2026-12-14
 
 Security update: the image is rebuilt with current security fixes. Nothing changes in how Kaveyl Wiki works.

@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Multi-stage build: install + build web and server, then a small runtime with git and only
 # the native modules the server bundle keeps external (better-sqlite3, @parcel/watcher).
 
