@@ -3,6 +3,21 @@
 What each release changes for people who run Kaveyl Wiki. The newest release is at the top; notes under
 “Upgrade notes” need attention before updating. Installation and updating: `INSTALLATION.md`.
 
+## 0.2.26 (Beta) – 2026-12-21
+
+Security update: the image is rebuilt with current security fixes. Nothing changes in how Kaveyl Wiki works.
+
+### Upgrade notes
+- Replace the image and restart. No database change.
+
+### Security
+- **Samba client libraries** (`smbclient`, used for backups to SMB shares) updated to Debian's fixed version
+  `2:4.22.11+dfsg-0+deb13u3` (CVE-2026-125628, CVE-2026-151236, CVE-2026-125627, CVE-2026-125635).
+- Base image `node:24-trixie-slim` refreshed (current Debian security updates; Node.js stays 24.24.0).
+
+### Changed
+- Updated libraries, among them the web server (Fastify 5.12.10) and dialogs and menus (Radix UI).
+
 ## 0.2.25 (Beta) – 2026-12-16
 
 Maintenance and security update: libraries brought up to date. Nothing changes in how Kaveyl Wiki works.

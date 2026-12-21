@@ -220,12 +220,15 @@ const escHandled = new WeakSet<Event>();
  * the focus there – the item itself is gone by the time the dialog closes.
  */
 let beforeMenu: HTMLElement | null = null;
+/** The element that had the focus before the one that has it now (`null`: nothing, i.e. `<body>`). */
+let focusedBefore: HTMLElement | null = null;
 const MENU = '[role="menu"]';
 if (typeof document !== 'undefined')
   document.addEventListener(
     'focusin',
     (e) => {
       const from = e.relatedTarget;
+      focusedBefore = from instanceof HTMLElement ? from : null;
       if ((e.target as Element | null)?.closest?.(MENU) && from instanceof HTMLElement && !from.closest(MENU)) beforeMenu = from;
     },
     true,
@@ -315,10 +318,13 @@ export function Modal({
   };
   const close = useRef(() => {});
   close.current = () => leave(() => onOpenChange(false));
-  // Runs before the dialog moves the focus inside (that happens in a passive effect).
+  // Runs before the dialog moves the focus inside (that happens in a passive effect). Since Radix Portal 1.3
+  // the content mounts in the same commit, so an `autoFocus` field in it may have the focus already – then
+  // the opener is the element focused before that field (ux.spec „dialogs from the tree menu“).
   useLayoutEffect(() => {
     if (!open) return void dirty.current.clear();
-    const active = document.activeElement;
+    const now = document.activeElement;
+    const active = now && content.current?.contains(now) ? focusedBefore : now;
     opener.current = active instanceof HTMLElement && active !== document.body ? (active.closest(MENU) ? beforeMenu : active) : null;
     const entry = { id: modalId, close: () => close.current() };
     openModals.push(entry);
